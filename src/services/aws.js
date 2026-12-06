@@ -1,4 +1,4 @@
-const { EC2Client, DescribeInstancesCommand, AllocateAddressCommand, AssociateAddressCommand, DisassociateAddressCommand, ReleaseAddressCommand, DescribeAddressesCommand, RunInstancesCommand, TerminateInstancesCommand, StartInstancesCommand, StopInstancesCommand, DescribeImagesCommand, CreateTagsCommand } = require('@aws-sdk/client-ec2');
+const { EC2Client, DescribeInstancesCommand, AllocateAddressCommand, AssociateAddressCommand, DisassociateAddressCommand, ReleaseAddressCommand, DescribeAddressesCommand, RunInstancesCommand, TerminateInstancesCommand, StartInstancesCommand, StopInstancesCommand, DescribeImagesCommand, CreateTagsCommand, AuthorizeSecurityGroupIngressCommand } = require('@aws-sdk/client-ec2');
 const { LightsailClient, GetInstancesCommand, GetStaticIpsCommand, AllocateStaticIpCommand, AttachStaticIpCommand, DetachStaticIpCommand, ReleaseStaticIpCommand, CreateInstancesCommand, DeleteInstanceCommand, StartInstanceCommand, StopInstanceCommand, OpenInstancePublicPortsCommand } = require('@aws-sdk/client-lightsail');
 const { NodeHttpHandler } = require('@smithy/node-http-handler');
 const { SocksProxyAgent } = require('socks-proxy-agent');
@@ -129,6 +129,20 @@ function setAwsConfig(cfg) {
   });
 }
 
+const _proxyAgentCache = new Map();
+const PROXY_AGENT_CACHE_MAX = 100;
+
+function getCachedProxyAgent(proxyUrl) {
+  if (_proxyAgentCache.has(proxyUrl)) return _proxyAgentCache.get(proxyUrl);
+  if (_proxyAgentCache.size >= PROXY_AGENT_CACHE_MAX) {
+    const firstKey = _proxyAgentCache.keys().next().value;
+    _proxyAgentCache.delete(firstKey);
+  }
+  const agent = new SocksProxyAgent(proxyUrl);
+  _proxyAgentCache.set(proxyUrl, agent);
+  return agent;
+}
+
 function buildRequestHandler(cfg) {
   const opts = {
     connectionTimeout: 5000,
@@ -137,10 +151,53 @@ function buildRequestHandler(cfg) {
   if (cfg?.socks5_host) {
     const auth = cfg.socks5_user ? `${encodeURIComponent(cfg.socks5_user)}:${encodeURIComponent(cfg.socks5_pass || '')}@` : '';
     const proxyUrl = `socks5://${auth}${cfg.socks5_host}:${cfg.socks5_port || 1080}`;
-    opts.httpAgent = new SocksProxyAgent(proxyUrl);
-    opts.httpsAgent = new SocksProxyAgent(proxyUrl);
+    const agent = getCachedProxyAgent(proxyUrl);
+    opts.httpAgent = agent;
+    opts.httpsAgent = agent;
   }
   return new NodeHttpHandler(opts);
+}
+
+async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const count = Math.max(1, Math.min(limit, items.length || 1));
+  const runners = Array.from({ length: count }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+function isQuotaExceededError(err) {
+  const code = String(err?.name || err?.Code || err?.code || '');
+  const msg = String(err?.message || '');
+  return /AddressLimitExceeded|LimitExceeded/i.test(code) || /maximum number of addresses|static ip limit/i.test(msg);
+}
+
+function formatAwsError(err, fallback = 'AWS 操作失败') {
+  if (!err) return fallback;
+  const code = String(err.name || err.Code || err.code || '');
+  const msg = String(err.message || '');
+  if (/AddressLimitExceeded/i.test(code) || /maximum number of addresses/i.test(msg)) {
+    return '该区域弹性 IP (EIP) 配额已满，请先清理闲置 EIP';
+  }
+  if (/LimitExceeded/i.test(code) || /static ip limit/i.test(msg)) {
+    return 'Lightsail 静态 IP 配额已满，请先清理未绑定静态 IP';
+  }
+  if (/AuthFailure|InvalidClientTokenId|SignatureDoesNotMatch|UnrecognizedClientException/i.test(code)) {
+    return 'AWS Access Key / Secret Key 无效或签名失败';
+  }
+  if (/UnauthorizedOperation|AccessDenied/i.test(code)) {
+    return 'IAM 账号缺少对应操作权限';
+  }
+  if (/timeout|ETIMEDOUT|ECONNREFUSED|Socks|proxy/i.test(msg)) {
+    return `连接 AWS 超时或代理不可达（${msg}）`;
+  }
+  return msg || fallback;
 }
 
 function withTimeout(promise, ms = 10000) {
@@ -318,40 +375,75 @@ async function swapEC2Ip(instanceId, region, accountId) {
     return { oldIp: oldEip?.CarrierIp || oldEip?.PublicIp || oldCarrierIp, newIp, allocationId: newAllocId };
   }
 
-  // ===== 普通 EC2 路径 =====
+  // ===== 普通 EC2 路径（先申请新 EIP 再替换，防止中途失败失联） =====
 
-  // 1. 查找当前绑定的弹性 IP
+  // 1. 查找当前绑定的弹性 IP（无 EIP 时回退记录实例当前公网 IP）
   const addrRes = await ec2.send(new DescribeAddressesCommand({
     Filters: [{ Name: 'instance-id', Values: [instanceId] }]
   }));
   const oldEip = addrRes.Addresses?.[0];
+  const oldPublicIp = oldEip?.PublicIp || resolveEc2PublicIp(inst);
 
-  // 2. 解绑并释放旧 EIP
-  if (oldEip) {
-    await ec2.send(new DisassociateAddressCommand({ AssociationId: oldEip.AssociationId }));
-    await ec2.send(new ReleaseAddressCommand({ AllocationId: oldEip.AllocationId }));
-    logger.info({ instanceId, oldIp: oldEip.PublicIp }, '[AWS] 释放旧 EIP');
+  // 2. 优先分配新 EIP；仅在配额已满且存在旧 EIP 时才先释放旧 EIP 腾名额
+  let allocRes;
+  let releasedOldEarly = false;
+  try {
+    allocRes = await ec2.send(new AllocateAddressCommand({ Domain: 'vpc' }));
+  } catch (allocErr) {
+    if (oldEip && isQuotaExceededError(allocErr)) {
+      logger.warn({ instanceId, oldIp: oldEip.PublicIp }, '[AWS] EIP 配额已满，先释放旧 EIP 再重新申请');
+      if (oldEip.AssociationId) {
+        await ec2.send(new DisassociateAddressCommand({ AssociationId: oldEip.AssociationId }));
+      }
+      await ec2.send(new ReleaseAddressCommand({ AllocationId: oldEip.AllocationId }));
+      releasedOldEarly = true;
+      allocRes = await ec2.send(new AllocateAddressCommand({ Domain: 'vpc' }));
+    } else {
+      throw allocErr;
+    }
   }
-
-  // 3. 分配新 EIP
-  const allocRes = await ec2.send(new AllocateAddressCommand({ Domain: 'vpc' }));
   const newIp = allocRes.PublicIp;
   const newAllocId = allocRes.AllocationId;
   logger.info({ instanceId, newIp, allocationId: newAllocId }, '[AWS] 分配新 EIP');
 
-  // 4. 绑定到实例（失败时释放新 EIP 避免资源泄漏）
+  // 3. 若未提前释放，先解绑旧 EIP（仍保留 Allocation），绑定新 EIP；若绑定失败则恢复旧 EIP
+  let disassociatedOld = false;
   try {
+    if (!releasedOldEarly && oldEip?.AssociationId) {
+      await ec2.send(new DisassociateAddressCommand({ AssociationId: oldEip.AssociationId }));
+      disassociatedOld = true;
+    }
     await ec2.send(new AssociateAddressCommand({
       InstanceId: instanceId,
       AllocationId: newAllocId
     }));
   } catch (assocErr) {
+    if (disassociatedOld && oldEip?.AllocationId) {
+      try {
+        await ec2.send(new AssociateAddressCommand({
+          InstanceId: instanceId,
+          AllocationId: oldEip.AllocationId
+        }));
+      } catch (restoreErr) {
+        logger.error({ instanceId, oldAllocId: oldEip.AllocationId, err: restoreErr.message }, '[AWS] 绑定新 EIP 失败且回滚旧 EIP 失败');
+      }
+    }
     try { await ec2.send(new ReleaseAddressCommand({ AllocationId: newAllocId })); } catch (_) {}
     throw assocErr;
   }
   logger.info({ instanceId, newIp }, '[AWS] 绑定新 EIP');
 
-  return { oldIp: oldEip?.PublicIp, newIp, allocationId: newAllocId };
+  // 4. 新 EIP 确认绑定成功后，安全释放旧 EIP
+  if (!releasedOldEarly && oldEip?.AllocationId && oldEip.AllocationId !== newAllocId) {
+    try {
+      await ec2.send(new ReleaseAddressCommand({ AllocationId: oldEip.AllocationId }));
+      logger.info({ instanceId, oldIp: oldEip.PublicIp }, '[AWS] 释放旧 EIP');
+    } catch (relErr) {
+      logger.warn({ instanceId, oldAllocId: oldEip.AllocationId, err: relErr.message }, '[AWS] 清理旧 EIP 失败（新 EIP 已生效）');
+    }
+  }
+
+  return { oldIp: oldPublicIp, newIp, allocationId: newAllocId };
 }
 
 // 终止实例
@@ -393,33 +485,66 @@ async function listLightsailInstances(region, accountId) {
   }));
 }
 
-// Lightsail 换 IP：解绑静态 IP → 释放 → 分配新的 → 绑定
+// Lightsail 换 IP：优先分配新静态 IP 再替换，配额不足时再释放旧 IP 重试
 async function swapLightsailIp(instanceName, region, accountId) {
   const ls = getLightsailClient(region, accountId);
 
-  // 1. 查找当前绑定的静态 IP
+  // 1. 查找当前绑定的静态 IP（无静态 IP 时回退记录实例当前公网 IP）
   const ipsRes = await ls.send(new GetStaticIpsCommand({}));
   const oldStaticIp = (ipsRes.staticIps || []).find(ip => ip.attachedTo === instanceName);
-  let oldIp = null;
-
-  // 2. 解绑并释放旧静态 IP
-  if (oldStaticIp) {
-    oldIp = oldStaticIp.ipAddress;
-    await ls.send(new DetachStaticIpCommand({ staticIpName: oldStaticIp.name }));
-    await ls.send(new ReleaseStaticIpCommand({ staticIpName: oldStaticIp.name }));
-    logger.info({ instanceName, oldIp }, '[AWS] Lightsail 释放旧 IP');
+  let oldIp = oldStaticIp?.ipAddress || null;
+  if (!oldIp) {
+    try {
+      const lsList = await listLightsailInstances(region, accountId);
+      oldIp = lsList.find(i => i.instanceName === instanceName)?.publicIp || null;
+    } catch (_) {}
   }
 
-  // 3. 分配新静态 IP
+  // 2. 优先分配新静态 IP；仅在配额满且有旧静态 IP 时先清理旧 IP
   const newName = `panel-${instanceName}-${Date.now()}`;
-  await ls.send(new AllocateStaticIpCommand({ staticIpName: newName }));
-
-  // 4. 绑定到实例（失败时释放新 IP 避免资源泄漏）
+  let releasedOldEarly = false;
   try {
+    await ls.send(new AllocateStaticIpCommand({ staticIpName: newName }));
+  } catch (allocErr) {
+    if (oldStaticIp && isQuotaExceededError(allocErr)) {
+      logger.warn({ instanceName, oldIp }, '[AWS] Lightsail 静态 IP 配额已满，先释放旧 IP 再分配');
+      await ls.send(new DetachStaticIpCommand({ staticIpName: oldStaticIp.name }));
+      await ls.send(new ReleaseStaticIpCommand({ staticIpName: oldStaticIp.name }));
+      releasedOldEarly = true;
+      await ls.send(new AllocateStaticIpCommand({ staticIpName: newName }));
+    } else {
+      throw allocErr;
+    }
+  }
+
+  // 3. 若未提前释放，先解绑旧静态 IP，再绑定新静态 IP（失败则尝试回绑旧静态 IP）
+  let detachedOld = false;
+  try {
+    if (!releasedOldEarly && oldStaticIp) {
+      await ls.send(new DetachStaticIpCommand({ staticIpName: oldStaticIp.name }));
+      detachedOld = true;
+    }
     await ls.send(new AttachStaticIpCommand({ staticIpName: newName, instanceName }));
   } catch (attachErr) {
+    if (detachedOld && oldStaticIp) {
+      try {
+        await ls.send(new AttachStaticIpCommand({ staticIpName: oldStaticIp.name, instanceName }));
+      } catch (restoreErr) {
+        logger.error({ instanceName, oldName: oldStaticIp.name, err: restoreErr.message }, '[AWS] Lightsail 绑定新 IP 失败且恢复旧 IP 失败');
+      }
+    }
     try { await ls.send(new ReleaseStaticIpCommand({ staticIpName: newName })); } catch (_) {}
     throw attachErr;
+  }
+
+  // 4. 新静态 IP 绑定成功后再释放旧静态 IP
+  if (!releasedOldEarly && oldStaticIp) {
+    try {
+      await ls.send(new ReleaseStaticIpCommand({ staticIpName: oldStaticIp.name }));
+      logger.info({ instanceName, oldIp }, '[AWS] Lightsail 释放旧 IP');
+    } catch (relErr) {
+      logger.warn({ instanceName, oldName: oldStaticIp.name, err: relErr.message }, '[AWS] 清理 Lightsail 旧静态 IP 失败');
+    }
   }
 
   // 5. 获取新 IP 地址
@@ -476,22 +601,33 @@ async function swapNodeIp(node, awsInstanceId, awsType, awsRegion, awsAccountId)
     _recentSwappedAt.set(lockKey, Date.now());
     l(`IP 变更: ${result.oldIp} → ${result.newIp}`);
 
-    // 2. 更新数据库（触发节点 + 同机节点）
+    // 2. 更新数据库（触发节点 + 同机节点，兼容 host != ssh_host 的同机关联）
     const oldHost = node.host;
+    const oldSshHost = node.ssh_host || oldHost;
     db.updateNode(node.id, { host: result.newIp, ssh_host: result.newIp });
     const allNodes = db.getAllNodes();
-    const peerNodes = allNodes.filter(n => n.id !== node.id && (n.host === oldHost || n.ssh_host === oldHost));
+    const peerNodes = allNodes.filter(n => n.id !== node.id && !n.is_manual && (
+      n.host === oldHost ||
+      n.ssh_host === oldHost ||
+      (oldSshHost && (n.ssh_host === oldSshHost || n.host === oldSshHost))
+    ));
     for (const peer of peerNodes) {
       const updates = { ssh_host: result.newIp };
-      if (peer.host === oldHost) {
-        // host 也是同一个 IPv4，一起换（如 vless、hy2）
+      if (peer.ip_version !== 6 && (peer.host === oldHost || peer.host === oldSshHost)) {
+        // 非 IPv6 的同机节点（如 vless、hy2）一并更新 host
         updates.host = result.newIp;
       }
-      // host 是 IPv6 的节点（如 ss）只更新 ssh_host，不动 host
+      // IPv6 节点仅更新 ssh_host，不动 IPv6 host
       db.updateNode(peer.id, updates);
       l(`同机节点 ${peer.name} (${peer.protocol}) ${updates.host ? 'host+' : ''}ssh_host 已更新`);
     }
     l('数据库已更新');
+
+    // 先触发配置与订阅缓存刷新，避免旧 IP 滞留订阅
+    try {
+      const { emitSyncAll } = require('./configEvents');
+      emitSyncAll();
+    } catch (_) {}
 
     // 3. 等待 SSH 可用（最多等 60 秒）
     l('等待 SSH 可用...');
@@ -504,6 +640,7 @@ async function swapNodeIp(node, awsInstanceId, awsType, awsRegion, awsAccountId)
     }
 
     if (!sshReady) {
+      db.addAuditLog(null, 'aws_swap_ip', `${node.name} IP变更(SSH未就绪): ${result.oldIp} → ${result.newIp}`, 'system');
       l('⚠️ SSH 60秒内未就绪，跳过配置同步');
       return { success: true, newIp: result.newIp, oldIp: result.oldIp, log: log.join('\n'), sshReady: false };
     }
@@ -536,14 +673,19 @@ async function swapNodeIp(node, awsInstanceId, awsType, awsRegion, awsAccountId)
       }
     }
 
-    // 5. 审计日志
+    // 5. 再次触发全局同步并写审计日志
+    try {
+      const { emitSyncAll } = require('./configEvents');
+      emitSyncAll();
+    } catch (_) {}
     db.addAuditLog(null, 'aws_swap_ip', `${node.name} IP变更: ${result.oldIp} → ${result.newIp}`, 'system');
 
     return { success: true, newIp: result.newIp, oldIp: result.oldIp, log: log.join('\n'), sshReady };
 
   } catch (e) {
-    l(`❌ 换 IP 失败: ${e.message}`);
-    return { success: false, error: e.message, log: log.join('\n') };
+    const errMsg = formatAwsError(e);
+    l(`❌ 换 IP 失败: ${errMsg}`);
+    return { success: false, error: errMsg, log: log.join('\n') };
   } finally {
     _swappingInstances.delete(lockKey);
   }
@@ -670,6 +812,32 @@ async function openLightsailPort(instanceName, port, region, accountId) {
   }));
 }
 
+async function openEc2Port(instanceId, port, region, accountId) {
+  const ec2 = getEC2Client(region, accountId);
+  const p = parseInt(port, 10);
+  if (!p || p < 1 || p > 65535) return;
+  const desc = await ec2.send(new DescribeInstancesCommand({ InstanceIds: [instanceId] }));
+  const sgId = desc.Reservations?.[0]?.Instances?.[0]?.SecurityGroups?.[0]?.GroupId;
+  if (!sgId) return;
+  for (const ipProtocol of ['tcp', 'udp']) {
+    try {
+      await ec2.send(new AuthorizeSecurityGroupIngressCommand({
+        GroupId: sgId,
+        IpPermissions: [{
+          IpProtocol: ipProtocol,
+          FromPort: p,
+          ToPort: p,
+          IpRanges: [{ CidrIp: '0.0.0.0/0', Description: 'panel-node-port' }],
+        }],
+      }));
+    } catch (e) {
+      if (!/InvalidPermission.Duplicate/i.test(String(e?.name || e?.Code || e?.message || ''))) {
+        throw e;
+      }
+    }
+  }
+}
+
 // ========== 等待实例就绪 ==========
 
 async function waitForInstanceRunning(instanceId, type, region, accountId, maxWaitMs = 180000) {
@@ -739,7 +907,8 @@ async function listAllInstances() {
     const regionList = [account.default_region || 'us-east-1', ...REGIONS.filter(r => r !== (account.default_region || 'us-east-1'))];
     const uniqueRegions = [...new Set(regionList)];
 
-    const promises = uniqueRegions.map(async (region) => {
+    // 限制单账号区域并发上限为 6，避免走 SOCKS5 代理时数十路同时握手导致批量假超时
+    const regionResults = await runWithConcurrency(uniqueRegions, 6, async (region) => {
       const regionInstances = [];
       try {
         const ec2List = await withTimeout(listEC2Instances(region, account.id), 10000);
@@ -778,8 +947,6 @@ async function listAllInstances() {
       }
       return regionInstances;
     });
-
-    const regionResults = await Promise.all(promises);
     for (const ri of regionResults) {
       accountResult.instances.push(...ri);
     }
@@ -797,7 +964,8 @@ module.exports = {
   listLightsailInstances, swapLightsailIp,
   startLightsailInstance, stopLightsailInstance, terminateLightsailInstance,
   swapNodeIp,
-  launchEC2Instance, launchLightsailInstance, openLightsailPort,
+  launchEC2Instance, launchLightsailInstance, openLightsailPort, openEc2Port,
   waitForInstanceRunning, tagInstance, listAllInstances,
+  formatAwsError,
   ALL_AWS_REGIONS, AWS_REGION_META,
 };

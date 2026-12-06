@@ -1,3 +1,17 @@
+<%
+const _nonce = typeof nonce !== 'undefined' ? nonce : '';
+const _stats = (typeof fortuneStats !== 'undefined' && fortuneStats) ? fortuneStats : { uniqueUsers: 0, totalDraws: 0, totalBonusBytes: 0 };
+function fmtStatBytes(bytes) {
+  const b = Number(bytes) || 0;
+  if (b <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), units.length - 1);
+  return (b / Math.pow(1024, i)).toFixed(2) + ' ' + units[i];
+}
+function fmtStatNum(n) {
+  return (Number(n) || 0).toLocaleString('en-US');
+}
+%>
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -5,188 +19,891 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>仙姑灵签 - 大姨子的诱惑</title>
 <script src="/js/telegram-web-app.js"></script>
-<style nonce="<%= nonce %>">
-*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{
-  font-family:-apple-system,BlinkMacSystemFont,'Noto Sans SC','Segoe UI',Roboto,sans-serif;
-  background:radial-gradient(circle at 50% 18%, #3b1322 0%, #1a0b16 52%, #0c070d 100%);
-  min-height:100vh;color:#fce7f3;padding:16px;padding-bottom:100px;overflow-x:hidden;position:relative;
+<style nonce="<%= _nonce %>">
+:root {
+  --bg-deep: #0b0508;
+  --bg-mid: #1b0811;
+  --bg-glow: #3a1020;
+  --gold-bright: #fde68a;
+  --gold-main: #eab308;
+  --gold-foil: #d4a24c;
+  --crimson: #be123c;
+  --crimson-bright: #f43f5e;
+  --lacquer: rgba(29, 10, 17, 0.84);
+  --lacquer-border: rgba(234, 179, 8, 0.34);
+  --text-main: #fef3c7;
+  --text-muted: #f5d0d8;
+  --serif: 'Songti SC', 'Noto Serif SC', 'STSong', 'Source Han Serif SC', Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Segoe UI', Roboto, sans-serif;
 }
-body::before{
-  content:'';position:fixed;top:-20%;left:50%;transform:translateX(-50%);width:90vw;height:90vw;max-width:520px;max-height:520px;
-  border-radius:50%;background:radial-gradient(circle,rgba(251,191,36,0.14) 0%,rgba(244,63,94,0.06) 50%,transparent 70%);pointer-events:none;z-index:0;
-}
-.head,.bar,.stage{max-width:520px;margin-left:auto;margin-right:auto;position:relative;z-index:1}
-.head{text-align:center;margin:6px auto 16px;position:relative}
-.back-btn{
-  position:absolute;left:0;top:4px;display:inline-flex;align-items:center;gap:4px;
-  font-size:.76rem;color:#fde68a;text-decoration:none;background:rgba(45,18,28,.75);
-  border:1px solid rgba(251,191,36,.35);padding:5px 11px;border-radius:14px;backdrop-filter:blur(8px);
-}
-.back-btn:hover{background:rgba(70,28,42,.85);color:#fff}
-.head h1{font-size:1.45rem;color:#fef3c7;text-shadow:0 2px 10px rgba(245,158,11,.4);letter-spacing:1.5px}
-.head .sub{font-size:.75rem;color:#fbcfe8;opacity:.88;margin-top:4px}
 
-.bar{
-  background:rgba(38,14,24,.72);backdrop-filter:blur(12px);border-radius:18px;
-  padding:13px 16px;margin-bottom:16px;box-shadow:0 8px 24px rgba(0,0,0,.45);
-  border:1px solid rgba(251,191,36,.28);
-}
-.bar .row{display:flex;justify-content:space-between;align-items:center;font-size:.82rem;color:#fde68a}
-.bar .row+.row{margin-top:8px}
-.bar b{color:#fbbf24;font-size:.92rem}
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
-.shrine-card{
-  background:rgba(34,12,22,.75);backdrop-filter:blur(12px);border-radius:22px;
-  padding:22px 18px;box-shadow:0 10px 30px rgba(0,0,0,.5);
-  border:1px solid rgba(251,191,36,.25);text-align:center;
+body {
+  font-family: var(--sans);
+  background:
+    radial-gradient(ellipse 85% 42% at 50% 0%, rgba(190, 18, 60, 0.28) 0%, transparent 65%),
+    radial-gradient(circle at 50% 24%, var(--bg-glow) 0%, var(--bg-mid) 48%, var(--bg-deep) 100%);
+  min-height: 100vh;
+  color: var(--text-main);
+  padding: 14px 15px 108px;
+  overflow-x: hidden;
+  position: relative;
 }
-.cylinder-wrap{
-  margin:10px auto 18px;width:136px;height:136px;border-radius:50%;
-  display:flex;flex-direction:column;align-items:center;justify-content:center;
-  background:radial-gradient(circle,rgba(245,158,11,0.28) 0%,rgba(225,29,72,0.12) 65%,transparent 100%);
-  border:1px solid rgba(251,191,36,0.4);
-  box-shadow:0 0 35px rgba(245,158,11,0.2),inset 0 0 20px rgba(251,191,36,0.15);
-  cursor:pointer;user-select:none;transition:transform .2s;
-}
-.cylinder-wrap:active{transform:scale(.95)}
-.cylinder-emoji{font-size:3.6rem;line-height:1;filter:drop-shadow(0 4px 8px rgba(0,0,0,.5))}
-.cylinder-hint{font-size:.74rem;color:#fde68a;margin-top:8px;font-weight:600;letter-spacing:1px}
 
-@keyframes cylinderShake{
-  0%,100%{transform:rotate(0deg) translateY(0)}
-  15%{transform:rotate(-15deg) translateY(-6px)}
-  30%{transform:rotate(15deg) translateY(3px)}
-  45%{transform:rotate(-18deg) translateY(-8px)}
-  60%{transform:rotate(18deg) translateY(3px)}
-  75%{transform:rotate(-12deg) translateY(-4px)}
-  90%{transform:rotate(12deg) translateY(0)}
+/* 仙坛背景纹样与香炉金光 */
+.shrine-bg-grid {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.08;
+  background-image:
+    radial-gradient(circle at 50% 20%, rgba(251, 191, 36, 0.45) 0 1px, transparent 1px),
+    linear-gradient(to right, rgba(212, 162, 76, 0.28) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(212, 162, 76, 0.28) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 90% 75% at 50% 35%, #000 35%, transparent 90%);
 }
-.shaking{animation:cylinderShake .42s ease-in-out infinite}
 
-.tier-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px;text-align:left}
-.tier-item{
-  background:rgba(255,255,255,.04);border:1px solid rgba(251,191,36,.18);
-  border-radius:14px;padding:10px 12px;
+.halo-orb {
+  position: fixed;
+  top: -120px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 560px;
+  height: 560px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(251, 191, 36, 0.16) 0%, rgba(225, 29, 72, 0.09) 42%, transparent 70%);
+  pointer-events: none;
+  z-index: 0;
+  animation: haloBreath 6s ease-in-out infinite;
 }
-.tier-item .t-head{display:flex;justify-content:space-between;align-items:center;font-size:.78rem;font-weight:700}
-.tier-item .t-prob{font-size:.68rem;color:#d1d5db;opacity:.8}
-.tier-item .t-desc{font-size:.74rem;color:#fef3c7;margin-top:4px;font-weight:600}
 
-/* 签文卷轴 */
-@keyframes scrollUnfold{
-  from{opacity:0;transform:scale(.92) translateY(12px)}
-  to{opacity:1;transform:scale(1) translateY(0)}
+@keyframes haloBreath {
+  0%, 100% { transform: translateX(-50%) scale(1); opacity: 0.85; }
+  50% { transform: translateX(-50%) scale(1.06); opacity: 1; }
 }
-.scroll-card{
-  animation:scrollUnfold .4s ease-out;
-  background:linear-gradient(165deg,rgba(68,18,30,.92) 0%,rgba(32,10,20,.96) 100%);
-  border:1.5px solid rgba(251,191,36,.55);border-radius:22px;padding:24px 18px;
-  box-shadow:0 12px 36px rgba(0,0,0,.6),inset 0 0 28px rgba(251,191,36,.1);
-  text-align:center;position:relative;
-}
-.scroll-badge{
-  display:inline-block;padding:4px 14px;border-radius:999px;font-size:.82rem;font-weight:800;
-  background:rgba(251,191,36,.2);color:#fde68a;border:1px solid rgba(251,191,36,.5);
-}
-.scroll-title{font-size:1.55rem;font-weight:900;color:#fff;margin:12px 0 10px;letter-spacing:3px;text-shadow:0 2px 8px rgba(245,158,11,.4)}
-.scroll-poem{
-  font-size:.95rem;color:#fef3c7;line-height:1.9;white-space:pre-line;
-  padding:14px 10px;margin:12px 0;
-  border-top:1px dashed rgba(251,191,36,.35);border-bottom:1px dashed rgba(251,191,36,.35);
-}
-.scroll-stats{
-  background:rgba(0,0,0,.35);border:1px solid rgba(251,191,36,.2);
-  border-radius:14px;padding:12px 14px;text-align:left;font-size:.82rem;color:#f3f4f6;margin-top:14px;
-}
-.scroll-stats .s-row{display:flex;justify-content:space-between;align-items:center}
-.scroll-stats .s-row+.s-row{margin-top:8px}
-.scroll-stats .s-row.total{padding-top:8px;border-top:1px solid rgba(255,255,255,.1);color:#6ee7b7;font-size:.9rem}
-.scroll-note{font-size:.74rem;color:#fbcfe8;opacity:.8;margin-top:14px}
 
-.actbar{
-  position:fixed;left:0;right:0;bottom:0;z-index:10;padding:12px 14px calc(12px + env(safe-area-inset-bottom));
-  background:rgba(20,8,14,.85);backdrop-filter:blur(10px);box-shadow:0 -4px 18px rgba(0,0,0,.45);
-  display:flex;justify-content:center;
+/* 飘散香火金尘 */
+.embers {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
 }
-.btn{
-  flex:0 1 100%;max-width:420px;border:none;border-radius:16px;padding:14px;
-  font-size:1rem;font-weight:800;color:#fff;cursor:pointer;transition:transform .1s,opacity .2s;letter-spacing:1px;
-  background:linear-gradient(135deg,#e11d48,#d97706);box-shadow:0 6px 18px rgba(225,29,72,.4);
+.ember {
+  position: absolute;
+  bottom: -12px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fef08a, #f59e0b);
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.75);
+  opacity: 0;
+  animation: emberFloat 9s linear infinite;
 }
-.btn:active{transform:scale(.97)}
-.btn:disabled{opacity:.5;cursor:not-allowed;box-shadow:none}
-.hidden{display:none !important}
+.ember:nth-child(1) { left: 12%; animation-delay: 0s; animation-duration: 8.5s; }
+.ember:nth-child(2) { left: 28%; animation-delay: 2.2s; animation-duration: 10s; width: 3px; height: 3px; }
+.ember:nth-child(3) { left: 52%; animation-delay: 4.1s; animation-duration: 9.2s; }
+.ember:nth-child(4) { left: 73%; animation-delay: 1.4s; animation-duration: 11s; width: 3px; height: 3px; }
+.ember:nth-child(5) { left: 88%; animation-delay: 5.5s; animation-duration: 8.8s; }
 
-#toast{
-  position:fixed;top:18px;left:50%;transform:translateX(-50%) translateY(-20px);
-  background:rgba(68,20,32,.95);border:1px solid rgba(251,191,36,.45);color:#fef3c7;
-  padding:11px 20px;border-radius:22px;font-size:.86rem;opacity:0;transition:all .3s;
-  z-index:100;pointer-events:none;max-width:88%;text-align:center;box-shadow:0 6px 18px rgba(0,0,0,.45);
+@keyframes emberFloat {
+  0% { transform: translateY(0) translateX(0) scale(0.7); opacity: 0; }
+  18% { opacity: 0.75; }
+  75% { opacity: 0.45; }
+  100% { transform: translateY(-92vh) translateX(18px) scale(1.1); opacity: 0; }
 }
-#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+.wrap-col {
+  max-width: 520px;
+  margin-left: auto;
+  margin-right: auto;
+  position: relative;
+  z-index: 1;
+}
+
+/* 顶部牌匾 */
+.head {
+  text-align: center;
+  padding-top: 2px;
+  margin-bottom: 14px;
+}
+
+.head-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 30px;
+  margin-bottom: 2px;
+}
+
+.back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--gold-bright);
+  text-decoration: none;
+  background: rgba(34, 12, 20, 0.85);
+  border: 1px solid rgba(212, 162, 76, 0.42);
+  padding: 5px 12px;
+  border-radius: 999px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  transition: all 0.2s;
+}
+.back-btn:hover {
+  background: rgba(74, 22, 38, 0.92);
+  border-color: var(--gold-bright);
+  color: #fff;
+}
+
+.head-tag {
+  margin-left: auto;
+  font-size: 0.68rem;
+  letter-spacing: 1.5px;
+  color: rgba(253, 230, 138, 0.78);
+  background: rgba(212, 162, 76, 0.12);
+  border: 1px solid rgba(212, 162, 76, 0.28);
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+.crest-svg {
+  width: 54px;
+  height: 36px;
+  display: block;
+  margin: 0 auto 4px;
+  filter: drop-shadow(0 2px 8px rgba(245, 158, 11, 0.4));
+}
+
+.head h1 {
+  font-family: var(--serif);
+  font-size: 1.72rem;
+  font-weight: 800;
+  letter-spacing: 6px;
+  padding-left: 6px;
+  background: linear-gradient(180deg, #fffbeb 0%, #fde68a 52%, #d97706 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 10px rgba(245, 158, 11, 0.35));
+}
+
+.head .sub {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  letter-spacing: 1.2px;
+  margin-top: 5px;
+  opacity: 0.9;
+}
+
+/* 通用鎏金檀木卡片 */
+.plaque-card {
+  position: relative;
+  background: linear-gradient(180deg, rgba(40, 14, 24, 0.88) 0%, rgba(22, 7, 13, 0.92) 100%);
+  backdrop-filter: blur(12px);
+  border-radius: 18px;
+  border: 1px solid var(--lacquer-border);
+  box-shadow:
+    0 12px 28px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(253, 230, 138, 0.16),
+    inset 0 0 0 3px rgba(15, 5, 9, 0.45);
+}
+
+/* 累计香火数据碑（3项核心数据） */
+.kpi-plaque {
+  margin-bottom: 12px;
+  padding: 11px 10px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  background: linear-gradient(135deg, rgba(58, 18, 30, 0.88) 0%, rgba(26, 8, 15, 0.94) 100%);
+}
+
+.kpi-item {
+  text-align: center;
+  padding: 4px 4px;
+  position: relative;
+}
+.kpi-item + .kpi-item::before {
+  content: '';
+  position: absolute;
+  left: -3px;
+  top: 16%;
+  height: 68%;
+  width: 1px;
+  background: linear-gradient(180deg, transparent, rgba(251, 191, 36, 0.32), transparent);
+}
+
+.kpi-label {
+  font-size: 0.68rem;
+  color: rgba(245, 208, 216, 0.82);
+  letter-spacing: 0.4px;
+  margin-bottom: 4px;
+  white-space: nowrap;
+}
+
+.kpi-val {
+  font-family: var(--serif);
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: #fde68a;
+  text-shadow: 0 1px 8px rgba(245, 158, 11, 0.3);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* 个人状态条 */
+.bar {
+  padding: 11px 14px;
+  margin-bottom: 14px;
+  display: grid;
+  grid-template-columns: 1fr 1.15fr 1.15fr;
+  gap: 8px;
+}
+
+.bar-cell {
+  background: rgba(12, 4, 8, 0.42);
+  border: 1px solid rgba(251, 191, 36, 0.14);
+  border-radius: 12px;
+  padding: 8px 9px;
+  text-align: center;
+}
+
+.bar-k {
+  display: block;
+  font-size: 0.67rem;
+  color: rgba(253, 230, 138, 0.72);
+  margin-bottom: 3px;
+}
+
+.bar-v {
+  display: block;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #fef3c7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 主祭坛容器 */
+.shrine-card {
+  padding: 20px 16px 18px;
+  text-align: center;
+  overflow: hidden;
+}
+
+.corner-ornament {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-color: rgba(234, 179, 8, 0.52);
+  border-style: solid;
+  pointer-events: none;
+}
+.corner-ornament.tl { top: 8px; left: 8px; border-width: 2px 0 0 2px; border-top-left-radius: 4px; }
+.corner-ornament.tr { top: 8px; right: 8px; border-width: 2px 2px 0 0; border-top-right-radius: 4px; }
+.corner-ornament.bl { bottom: 8px; left: 8px; border-width: 0 0 2px 2px; border-bottom-left-radius: 4px; }
+.corner-ornament.br { bottom: 8px; right: 8px; border-width: 0 2px 2px 0; border-bottom-right-radius: 4px; }
+
+/* 紫檀鎏金签筒舞台 */
+.altar-stage {
+  position: relative;
+  margin: 4px auto 16px;
+  padding: 8px 0 4px;
+}
+
+.cylinder-wrap {
+  position: relative;
+  margin: 0 auto;
+  width: 184px;
+  height: 184px;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(251, 191, 36, 0.22) 0%, rgba(190, 18, 60, 0.14) 54%, transparent 74%);
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  box-shadow:
+    0 0 42px rgba(245, 158, 11, 0.2),
+    inset 0 0 26px rgba(251, 191, 36, 0.14);
+  cursor: pointer;
+  user-select: none;
+  transition: transform 0.22s ease, box-shadow 0.22s ease;
+}
+.cylinder-wrap::before {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  border: 1px dashed rgba(253, 230, 138, 0.28);
+  animation: ringSlowSpin 28s linear infinite;
+}
+.cylinder-wrap:hover {
+  box-shadow: 0 0 52px rgba(245, 158, 11, 0.32), inset 0 0 30px rgba(251, 191, 36, 0.22);
+}
+.cylinder-wrap:active { transform: scale(0.96); }
+
+@keyframes ringSlowSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.cylinder-svg {
+  width: 112px;
+  height: 122px;
+  filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.6));
+  transition: transform 0.2s;
+}
+
+.fortune-stick-hero {
+  transition: transform 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.cylinder-hint {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  color: var(--gold-bright);
+  background: rgba(18, 6, 11, 0.72);
+  border: 1px solid rgba(251, 191, 36, 0.34);
+  padding: 5px 14px;
+  border-radius: 999px;
+}
+
+@keyframes cylinderShake {
+  0%, 100% { transform: rotate(0deg) translateY(0); }
+  12% { transform: rotate(-14deg) translateY(-7px); }
+  25% { transform: rotate(13deg) translateY(2px); }
+  38% { transform: rotate(-16deg) translateY(-9px); }
+  52% { transform: rotate(15deg) translateY(3px); }
+  66% { transform: rotate(-11deg) translateY(-6px); }
+  82% { transform: rotate(8deg) translateY(-2px); }
+}
+
+.shaking .cylinder-svg {
+  animation: cylinderShake 0.62s ease-in-out infinite;
+}
+.shaking .fortune-stick-hero {
+  transform: translateY(-10px);
+}
+
+/* 签位阶梯网格 */
+.tier-caption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: rgba(253, 230, 138, 0.88);
+  margin-bottom: 10px;
+}
+.tier-caption::before, .tier-caption::after {
+  content: '';
+  height: 1px;
+  width: 28px;
+  background: linear-gradient(90deg, transparent, rgba(234, 179, 8, 0.48));
+}
+.tier-caption::after {
+  background: linear-gradient(90deg, rgba(234, 179, 8, 0.48), transparent);
+}
+
+.tier-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 9px;
+  text-align: left;
+}
+
+.tier-item {
+  position: relative;
+  background: rgba(15, 5, 9, 0.56);
+  border: 1px solid rgba(251, 191, 36, 0.2);
+  border-radius: 13px;
+  padding: 10px 11px;
+  overflow: hidden;
+}
+.tier-item::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 2px;
+}
+.tier-item.t-ss::before { background: linear-gradient(90deg, #fb7185, #fbbf24); }
+.tier-item.t-s::before { background: linear-gradient(90deg, #fb923c, #fde047); }
+.tier-item.t-a::before { background: linear-gradient(90deg, #facc15, #fef08a); }
+.tier-item.t-b::before { background: linear-gradient(90deg, #34d399, #6ee7b7); }
+
+.tier-item .t-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.84rem;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.tier-item.t-ss .t-name { color: #fda4af; }
+.tier-item.t-s .t-name { color: #fdba74; }
+.tier-item.t-a .t-name { color: #fde047; }
+.tier-item.t-b .t-name { color: #6ee7b7; }
+
+.tier-item .t-prob {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.25);
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.tier-item .t-desc {
+  font-size: 0.74rem;
+  color: #f3e8ec;
+  opacity: 0.9;
+}
+
+/* 开卷灵签结果卡 */
+.scroll-wrap {
+  position: relative;
+  animation: scrollUnfurl 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes scrollUnfurl {
+  0% { opacity: 0; transform: translateY(16px) scaleY(0.9); }
+  100% { opacity: 1; transform: translateY(0) scaleY(1); }
+}
+
+.scroll-rod {
+  height: 14px;
+  margin: 0 6px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #f5d076 0%, #92400e 45%, #451a03 100%);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.55), inset 0 1px 1px rgba(255, 251, 235, 0.55);
+  position: relative;
+  z-index: 2;
+}
+.scroll-rod::before, .scroll-rod::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 18px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #fef08a, #b45309);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+.scroll-rod::before { left: -6px; }
+.scroll-rod::after { right: -6px; }
+
+.scroll-card {
+  position: relative;
+  margin: -4px 12px;
+  background:
+    radial-gradient(circle at 50% 0%, rgba(251, 191, 36, 0.16) 0%, transparent 55%),
+    linear-gradient(180deg, #43111c 0%, #270912 52%, #19050b 100%);
+  border-left: 2px solid rgba(234, 179, 8, 0.55);
+  border-right: 2px solid rgba(234, 179, 8, 0.55);
+  padding: 24px 18px 22px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.62), inset 0 0 32px rgba(245, 158, 11, 0.08);
+  text-align: center;
+}
+
+.scroll-card[data-tier="ss"] {
+  background: radial-gradient(circle at 50% 0%, rgba(244, 63, 94, 0.28) 0%, transparent 56%), linear-gradient(180deg, #4f1021 0%, #2b0913 55%, #19050b 100%);
+}
+.scroll-card[data-tier="s"] {
+  background: radial-gradient(circle at 50% 0%, rgba(251, 146, 60, 0.24) 0%, transparent 56%), linear-gradient(180deg, #461714 0%, #280c0d 55%, #170609 100%);
+}
+.scroll-card[data-tier="a"] {
+  background: radial-gradient(circle at 50% 0%, rgba(250, 204, 21, 0.2) 0%, transparent 56%), linear-gradient(180deg, #3c1714 0%, #240c10 55%, #160609 100%);
+}
+.scroll-card[data-tier="b"] {
+  background: radial-gradient(circle at 50% 0%, rgba(52, 211, 153, 0.18) 0%, transparent 56%), linear-gradient(180deg, #162b26 0%, #15171c 55%, #11080c 100%);
+}
+
+.scroll-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 15px;
+  border-radius: 999px;
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: #fffbeb;
+  background: linear-gradient(135deg, rgba(225, 29, 72, 0.72), rgba(217, 119, 6, 0.72));
+  border: 1px solid rgba(253, 230, 138, 0.55);
+  box-shadow: 0 4px 14px rgba(225, 29, 72, 0.35);
+  margin-bottom: 12px;
+}
+
+.scroll-title {
+  font-family: var(--serif);
+  font-size: 1.56rem;
+  font-weight: 900;
+  color: #fef3c7;
+  letter-spacing: 3px;
+  margin-bottom: 14px;
+  text-shadow: 0 2px 12px rgba(251, 191, 36, 0.42);
+}
+
+.scroll-poem-box {
+  position: relative;
+  background: rgba(14, 4, 8, 0.48);
+  border: 1px solid rgba(234, 179, 8, 0.28);
+  border-radius: 14px;
+  padding: 18px 16px 20px;
+  margin-bottom: 14px;
+}
+
+.scroll-poem {
+  font-family: var(--serif);
+  font-size: 1.02rem;
+  line-height: 2;
+  color: #fde68a;
+  white-space: pre-line;
+  letter-spacing: 1px;
+  position: relative;
+  z-index: 1;
+}
+
+.vermilion-seal {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  width: 44px;
+  height: 44px;
+  opacity: 0.82;
+  transform: rotate(-6deg);
+  pointer-events: none;
+}
+
+.scroll-stats {
+  background: rgba(12, 4, 7, 0.52);
+  border: 1px solid rgba(234, 179, 8, 0.22);
+  border-radius: 14px;
+  padding: 12px 14px;
+  text-align: left;
+  font-size: 0.83rem;
+}
+
+.scroll-stats .s-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 0;
+  color: #f3e8ec;
+}
+.scroll-stats .s-row.bonus {
+  color: #fde047;
+}
+.scroll-stats .s-row.total {
+  border-top: 1px dashed rgba(251, 191, 36, 0.34);
+  margin-top: 5px;
+  padding-top: 9px;
+  font-weight: 800;
+  color: #fef08a;
+  font-size: 0.92rem;
+}
+
+.scroll-note {
+  margin-top: 13px;
+  font-size: 0.74rem;
+  color: rgba(251, 207, 232, 0.88);
+}
+
+/* 未绑定卡片 */
+.unbound-icon {
+  width: 58px;
+  height: 58px;
+  margin: 0 auto 10px;
+  display: block;
+}
+.unbound-title {
+  font-family: var(--serif);
+  color: #fde68a;
+  font-size: 1.12rem;
+  margin-bottom: 8px;
+  letter-spacing: 1px;
+}
+.unbound-desc {
+  font-size: 0.83rem;
+  color: #f3e8ec;
+  line-height: 1.65;
+  margin-bottom: 16px;
+}
+.unbound-btn {
+  display: inline-block;
+  background: linear-gradient(135deg, #b91c1c, #d97706);
+  color: #fffbeb;
+  text-decoration: none;
+  padding: 10px 24px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  border: 1px solid rgba(253, 230, 138, 0.45);
+  box-shadow: 0 6px 16px rgba(185, 28, 28, 0.4);
+}
+
+/* 底部浮动作答栏 */
+.actbar {
+  position: fixed;
+  bottom: 0; left: 0; right: 0;
+  padding: 12px 16px 20px;
+  background: linear-gradient(to top, rgba(11, 5, 8, 0.96) 62%, transparent);
+  display: flex;
+  justify-content: center;
+  z-index: 20;
+}
+
+.btn {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  max-width: 520px;
+  border: 1px solid rgba(254, 240, 138, 0.58);
+  border-radius: 16px;
+  padding: 14px 20px;
+  font-size: 1.02rem;
+  font-weight: 800;
+  letter-spacing: 1.5px;
+  cursor: pointer;
+  color: #fffbeb;
+  background: linear-gradient(135deg, #be123c 0%, #d97706 100%);
+  box-shadow: 0 8px 24px rgba(190, 18, 60, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: transform 0.16s, opacity 0.16s;
+}
+.btn::after {
+  content: '';
+  position: absolute;
+  top: 0; left: -65%;
+  width: 45%; height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+  transform: skewX(-20deg);
+  animation: btnShimmer 3.8s ease-in-out infinite;
+}
+@keyframes btnShimmer {
+  0%, 60% { left: -65%; }
+  100% { left: 130%; }
+}
+.btn:active { transform: scale(0.98); }
+.btn:disabled { opacity: 0.56; cursor: not-allowed; }
+
+.hidden { display: none !important; }
+
+#toast {
+  position: fixed;
+  top: 18px; left: 50%;
+  transform: translateX(-50%) translateY(-8px);
+  background: rgba(20, 6, 12, 0.94);
+  color: #fde68a;
+  padding: 10px 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.48);
+  font-size: 0.84rem;
+  font-weight: 600;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s, transform 0.25s;
+  z-index: 99;
+  max-width: 90vw;
+  text-align: center;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.6);
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+@media (max-width: 420px) {
+  .head h1 { font-size: 1.48rem; letter-spacing: 4px; }
+  .kpi-val { font-size: 0.92rem; }
+  .bar { grid-template-columns: 1fr; gap: 6px; padding: 10px 12px; }
+  .bar-cell { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; }
+  .bar-k { margin-bottom: 0; font-size: 0.75rem; }
+  .bar-v { font-size: 0.85rem; }
+  .tier-grid { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body>
-<div class="head">
-  <a id="btnBackPanel" href="/" class="back-btn">← 返回面板</a>
-  <h1>🎋 仙姑灵签</h1>
-  <div class="sub">每月一签 · 诚心祈福 · 剩余流量最高直接翻倍</div>
+<div class="shrine-bg-grid" aria-hidden="true"></div>
+<div class="halo-orb" aria-hidden="true"></div>
+<div class="embers" aria-hidden="true">
+  <span class="ember"></span><span class="ember"></span><span class="ember"></span><span class="ember"></span><span class="ember"></span>
 </div>
 
-<div class="bar">
-  <div class="row"><span>📅 祈福月份</span><b><span id="curMonth">-</span></b></div>
-  <div class="row"><span>💧 当前剩余流量</span><b><span id="curRemaining">加载中...</span></b></div>
-  <div class="row"><span>🏮 本月求签状态</span><b><span id="curStatus">-</span></b></div>
-</div>
+<header class="wrap-col head">
+  <div class="head-nav">
+    <a id="btnBackPanel" href="/" class="back-btn">← 返回面板</a>
+    <span class="head-tag">乙巳祈福 · 月度灵签</span>
+  </div>
 
-<div class="stage">
+  <!-- 仙坛祥云莲灯徽记 -->
+  <svg class="crest-svg" viewBox="0 0 80 48" fill="none" aria-hidden="true">
+    <path d="M12 30C18 30 22 25 27 25C31 25 34 29 40 29C46 29 49 25 53 25C58 25 62 30 68 30" stroke="#d4a24c" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M40 6C44 12 46 18 40 24C34 18 36 12 40 6Z" fill="url(#flameGrad)"/>
+    <path d="M27 22C31 15 36 14 40 23C44 14 49 15 53 22C49 27 31 27 27 22Z" fill="rgba(251,191,36,0.22)" stroke="#fde68a" stroke-width="1.3"/>
+    <ellipse cx="40" cy="36" rx="16" ry="3.5" fill="rgba(212,162,76,0.28)" stroke="#eab308" stroke-width="1.2"/>
+    <defs>
+      <linearGradient id="flameGrad" x1="40" y1="6" x2="40" y2="24" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#fffbeb"/>
+        <stop offset="0.55" stop-color="#fbbf24"/>
+        <stop offset="1" stop-color="#e11d48"/>
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <h1>仙姑灵签</h1>
+  <div class="sub">每月一签 · 诚心祈福 · 剩余流量最高翻倍（单月封顶额外获取 1 TB 流量）</div>
+</header>
+
+<!-- 累计参与数据（严格展示三项数据） -->
+<section class="wrap-col plaque-card kpi-plaque" aria-label="活动参与统计">
+  <div class="kpi-item">
+    <div class="kpi-label">累计参与人数</div>
+    <div id="statUniqueUsers" class="kpi-val"><%= fmtStatNum(_stats.uniqueUsers) %> 人</div>
+  </div>
+  <div class="kpi-item">
+    <div class="kpi-label">累计求签次数</div>
+    <div id="statTotalDraws" class="kpi-val"><%= fmtStatNum(_stats.totalDraws) %> 次</div>
+  </div>
+  <div class="kpi-item">
+    <div class="kpi-label">累计赠送额外流量</div>
+    <div id="statTotalBonus" class="kpi-val"><%= fmtStatBytes(_stats.totalBonusBytes) %></div>
+  </div>
+</section>
+
+<!-- 个人祈福状态条 -->
+<section class="wrap-col plaque-card bar">
+  <div class="bar-cell">
+    <span class="bar-k">📅 祈福月份</span>
+    <span id="curMonth" class="bar-v">-</span>
+  </div>
+  <div class="bar-cell">
+    <span class="bar-k">💧 当前剩余流量</span>
+    <span id="curRemaining" class="bar-v">加载中...</span>
+  </div>
+  <div class="bar-cell">
+    <span class="bar-k">🏮 本月求签状态</span>
+    <span id="curStatus" class="bar-v">-</span>
+  </div>
+</section>
+
+<main class="wrap-col stage">
   <!-- 未绑定 TG 提示 -->
-  <div id="stageUnbound" class="shrine-card hidden">
-    <div style="font-size:3rem;margin-bottom:10px">⚠️</div>
-    <h3 style="color:#fde68a;font-size:1.05rem;margin-bottom:8px">尚未绑定 Telegram 账号</h3>
-    <p style="font-size:.82rem;color:#f3f4f6;line-height:1.6;margin-bottom:16px">
+  <div id="stageUnbound" class="plaque-card shrine-card hidden">
+    <span class="corner-ornament tl"></span><span class="corner-ornament tr"></span>
+    <span class="corner-ornament bl"></span><span class="corner-ornament br"></span>
+    <svg class="unbound-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+      <circle cx="32" cy="32" r="28" fill="rgba(251,191,36,0.12)" stroke="#fbbf24" stroke-width="2"/>
+      <path d="M32 18V36" stroke="#fde68a" stroke-width="3.5" stroke-linecap="round"/>
+      <circle cx="32" cy="45" r="2.5" fill="#fde68a"/>
+    </svg>
+    <h3 class="unbound-title">尚未绑定 Telegram 账号</h3>
+    <p class="unbound-desc">
       每月求签需要先绑定 Telegram 账号。<br>请先返回节点面板完成绑定后再来求签祈福！
     </p>
-    <a href="/" style="display:inline-block;background:linear-gradient(135deg,#0284c7,#2563eb);color:#fff;text-decoration:none;padding:10px 22px;border-radius:14px;font-size:.85rem;font-weight:700">返回面板绑定 TG</a>
+    <a href="/" class="unbound-btn">返回面板绑定 TG</a>
   </div>
 
   <!-- 摇签祈福台 -->
-  <div id="stageDraw" class="shrine-card hidden">
-    <div id="cylinderBox" class="cylinder-wrap" title="点击摇签">
-      <div class="cylinder-emoji">🏮</div>
-      <div class="cylinder-hint">点击摇签筒</div>
-    </div>
-    <div style="font-size:.8rem;color:#fde68a;margin-bottom:6px">✨ 签位概率与流量加成（按当前剩余流量计算）</div>
-    <div class="tier-grid">
-      <div class="tier-item">
-        <div class="t-head"><span style="color:#fda4af">🏮 上上签</span><span class="t-prob">10%</span></div>
-        <div class="t-desc">剩余流量 +100% (翻倍)</div>
+  <div id="stageDraw" class="plaque-card shrine-card hidden">
+    <span class="corner-ornament tl"></span><span class="corner-ornament tr"></span>
+    <span class="corner-ornament bl"></span><span class="corner-ornament br"></span>
+
+    <div class="altar-stage">
+      <div id="cylinderBox" class="cylinder-wrap" title="点击摇签">
+        <!-- 紫檀鎏金签筒插画 -->
+        <svg class="cylinder-svg" viewBox="0 0 120 132" fill="none" aria-hidden="true">
+          <!-- 签支群 -->
+          <g>
+            <rect x="40" y="18" width="5.5" height="36" rx="2.5" transform="rotate(-14 40 18)" fill="#e7c67b" stroke="#78350f" stroke-width="0.9"/>
+            <rect x="49" y="14" width="5.5" height="38" rx="2.5" transform="rotate(-6 49 14)" fill="#f3d89b" stroke="#78350f" stroke-width="0.9"/>
+            <g class="fortune-stick-hero">
+              <rect x="57.5" y="7" width="6.5" height="44" rx="3" fill="#fef08a" stroke="#92400e" stroke-width="1"/>
+              <rect x="57.5" y="7" width="6.5" height="10" rx="2" fill="#e11d48"/>
+            </g>
+            <rect x="67" y="14" width="5.5" height="38" rx="2.5" transform="rotate(7 67 14)" fill="#ecd08f" stroke="#78350f" stroke-width="0.9"/>
+            <rect x="75" y="20" width="5.5" height="35" rx="2.5" transform="rotate(15 75 20)" fill="#dfb76b" stroke="#78350f" stroke-width="0.9"/>
+          </g>
+          <!-- 签筒口 -->
+          <ellipse cx="60" cy="44" rx="26" ry="7.5" fill="#2a0a10" stroke="#eab308" stroke-width="1.8"/>
+          <!-- 紫檀木筒身 -->
+          <path d="M34 44 L37 108 C37 114 83 114 83 108 L86 44 C86 50 34 50 34 44 Z" fill="url(#woodGrad)" stroke="#d4a24c" stroke-width="1.6"/>
+          <!-- 金箍纹饰 -->
+          <path d="M35.5 60 C46 65 74 65 84.5 60" stroke="#fde68a" stroke-width="2"/>
+          <path d="M36.5 96 C47 101 73 101 83.5 96" stroke="#eab308" stroke-width="2"/>
+          <!-- 筒身菱形徽记 -->
+          <polygon points="60,67 72,78 60,89 48,78" fill="#7f1d1d" stroke="#fde68a" stroke-width="1.4"/>
+          <text x="60" y="81.5" text-anchor="middle" fill="#fef3c7" font-size="9.5" font-weight="bold" font-family="serif">灵签</text>
+          <!-- 底部底座与流苏 -->
+          <ellipse cx="60" cy="111" rx="23" ry="5.5" fill="#451a03" stroke="#eab308" stroke-width="1.2"/>
+          <line x1="60" y1="116" x2="60" y2="128" stroke="#f43f5e" stroke-width="2.5" stroke-linecap="round"/>
+          <circle cx="60" cy="116" r="2.6" fill="#fde047"/>
+          <defs>
+            <linearGradient id="woodGrad" x1="34" y1="44" x2="86" y2="112" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#6b1d2f"/>
+              <stop offset="50%" stop-color="#450e1c"/>
+              <stop offset="100%" stop-color="#27060f"/>
+            </linearGradient>
+          </defs>
+        </svg>
+        <div class="cylinder-hint">轻触签筒 · 诚心摇签</div>
       </div>
-      <div class="tier-item">
-        <div class="t-head"><span style="color:#fdba74">🌸 上吉签</span><span class="t-prob">25%</span></div>
+    </div>
+
+    <div class="tier-caption">签位概率与加成（按当前剩余流量计算 · 单月封顶额外获取 1 TB 流量）</div>
+    <div class="tier-grid">
+      <div class="tier-item t-ss">
+        <div class="t-head"><span class="t-name">🏮 上上签</span><span class="t-prob">10%</span></div>
+        <div class="t-desc">剩余流量 +100%（翻倍）</div>
+      </div>
+      <div class="tier-item t-s">
+        <div class="t-head"><span class="t-name">🌸 上吉签</span><span class="t-prob">25%</span></div>
         <div class="t-desc">剩余流量 +50%</div>
       </div>
-      <div class="tier-item">
-        <div class="t-head"><span style="color:#fde047">🎋 中吉签</span><span class="t-prob">40%</span></div>
+      <div class="tier-item t-a">
+        <div class="t-head"><span class="t-name">🎋 中吉签</span><span class="t-prob">40%</span></div>
         <div class="t-desc">剩余流量 +25%</div>
       </div>
-      <div class="tier-item">
-        <div class="t-head"><span style="color:#6ee7b7">🍀 小吉签</span><span class="t-prob">25%</span></div>
+      <div class="tier-item t-b">
+        <div class="t-head"><span class="t-name">🍀 小吉签</span><span class="t-prob">25%</span></div>
         <div class="t-desc">剩余流量 +10%</div>
       </div>
     </div>
   </div>
 
   <!-- 灵签结果卷轴 -->
-  <div id="stageResult" class="scroll-card hidden">
-    <div id="resBadge" class="scroll-badge">🏮 上上签</div>
-    <div id="resTitle" class="scroll-title">「天降横财」</div>
-    <div id="resPoem" class="scroll-poem"></div>
-    <div id="resStats" class="scroll-stats"></div>
-    <div id="resNote" class="scroll-note">✨ 每月 1 日 00:00 重置求签次数</div>
+  <div id="stageResultWrap" class="scroll-wrap hidden">
+    <div class="scroll-rod" aria-hidden="true"></div>
+    <div id="stageResult" class="scroll-card" data-tier="ss">
+      <div id="resBadge" class="scroll-badge">🏮 上上签</div>
+      <div id="resTitle" class="scroll-title">「天降横财」</div>
+      <div class="scroll-poem-box">
+        <div id="resPoem" class="scroll-poem"></div>
+        <!-- 朱红仙姑印章 -->
+        <svg class="vermilion-seal" viewBox="0 0 60 60" fill="none" aria-hidden="true">
+          <rect x="4" y="4" width="52" height="52" rx="7" stroke="#dc2626" stroke-width="3" fill="rgba(220,38,38,0.12)"/>
+          <rect x="8" y="8" width="44" height="44" rx="4" stroke="#ef4444" stroke-width="1"/>
+          <text x="30" y="27" text-anchor="middle" fill="#ef4444" font-size="14" font-weight="bold" font-family="serif">仙姑</text>
+          <text x="30" y="45" text-anchor="middle" fill="#ef4444" font-size="14" font-weight="bold" font-family="serif">赐福</text>
+        </svg>
+      </div>
+      <div id="resStats" class="scroll-stats"></div>
+      <div id="resNote" class="scroll-note">✨ 每月 1 日 00:00 重置求签次数</div>
+    </div>
+    <div class="scroll-rod" aria-hidden="true"></div>
   </div>
-</div>
+</main>
 
 <div id="actBar" class="actbar hidden">
   <button id="btnDraw" class="btn">🏮 诚心摇签（本月限 1 次）</button>

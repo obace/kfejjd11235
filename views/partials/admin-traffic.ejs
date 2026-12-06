@@ -4,13 +4,13 @@
   <div class="grid grid-cols-2 gap-3">
     <div class="glass rounded-2xl p-4">
       <p class="text-gray-500 text-[11px] mb-1">📅 今日</p>
-      <p class="text-white text-lg font-bold"><%= formatBytes(todayTraffic.total_up + todayTraffic.total_down) %></p>
-      <p class="text-gray-500 text-[10px] mt-1">↑ <%= formatBytes(todayTraffic.total_up) %>　↓ <%= formatBytes(todayTraffic.total_down) %></p>
+      <p class="text-white text-lg font-bold" id="traffic-today-total"><%= formatBytes(todayTraffic.total_up + todayTraffic.total_down) %></p>
+      <p class="text-gray-500 text-[10px] mt-1" id="traffic-today-detail">↑ <%= formatBytes(todayTraffic.total_up) %>　↓ <%= formatBytes(todayTraffic.total_down) %></p>
     </div>
     <div class="glass rounded-2xl p-4">
       <p class="text-gray-500 text-[11px] mb-1">📈 累计</p>
-      <p class="text-white text-lg font-bold"><%= formatBytes(globalTraffic.total_up + globalTraffic.total_down) %></p>
-      <p class="text-gray-500 text-[10px] mt-1">↑ <%= formatBytes(globalTraffic.total_up) %>　↓ <%= formatBytes(globalTraffic.total_down) %></p>
+      <p class="text-white text-lg font-bold" id="traffic-global-total"><%= formatBytes(globalTraffic.total_up + globalTraffic.total_down) %></p>
+      <p class="text-gray-500 text-[10px] mt-1" id="traffic-global-detail">↑ <%= formatBytes(globalTraffic.total_up) %>　↓ <%= formatBytes(globalTraffic.total_down) %></p>
     </div>
   </div>
 
@@ -30,39 +30,56 @@
       <h3 class="text-white text-sm font-medium">👥 用户流量排行</h3>
       <div class="flex items-center gap-2 flex-wrap">
         <div class="flex gap-1" id="traffic-range-btns">
-          <button class="js-traffic-range text-[11px] px-2.5 py-1 rounded-lg transition bg-rose-600 text-white" data-range="today">今日</button>
-          <button class="js-traffic-range text-[11px] px-2.5 py-1 rounded-lg transition glass text-gray-400 hover:text-white" data-range="7d">7天</button>
-          <button class="js-traffic-range text-[11px] px-2.5 py-1 rounded-lg transition glass text-gray-400 hover:text-white" data-range="30d">30天</button>
-          <button class="js-traffic-range text-[11px] px-2.5 py-1 rounded-lg transition glass text-gray-400 hover:text-white" data-range="all">全部</button>
+          <button type="button" class="js-traffic-range text-[11px] px-2.5 py-1 rounded-lg transition bg-rose-600 text-white" data-range="today">今日</button>
+          <button type="button" class="js-traffic-range text-[11px] px-2.5 py-1 rounded-lg transition glass text-gray-400 hover:text-white" data-range="7d">7天</button>
+          <button type="button" class="js-traffic-range text-[11px] px-2.5 py-1 rounded-lg transition glass text-gray-400 hover:text-white" data-range="30d">30天</button>
+          <button type="button" class="js-traffic-range text-[11px] px-2.5 py-1 rounded-lg transition glass text-gray-400 hover:text-white" data-range="all">全部</button>
         </div>
         <input type="date" id="traffic-date" value="<%= new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date()) %>" class="bg-black/30 text-white text-[11px] px-2.5 py-1 rounded-lg border border-white/10">
       </div>
     </div>
+    <div id="traffic-range-summary" class="px-4 py-2 border-b border-white/5 bg-black/20 text-[11px] text-gray-400 flex flex-wrap items-center justify-between gap-2">
+      <span>当前统计：今日</span>
+      <span class="text-gray-500" title="节点流量与全站总流量含已注销用户的历史用量">注：总流量含已删除用户的历史记录</span>
+    </div>
     <div class="overflow-x-auto max-h-[480px] overflow-y-auto">
       <table class="w-full text-sm text-left">
         <thead class="text-gray-500 border-b border-white/5 text-xs sticky top-0" style="background:rgba(15,11,30,0.95)">
-          <tr><th class="py-2 px-4 w-8">#</th><th class="py-2 px-4">用户</th><th class="py-2 px-4">↑ 上传</th><th class="py-2 px-4">↓ 下载</th><th class="py-2 px-4">总计</th></tr>
+          <tr>
+            <th class="py-2 px-4 w-8">#</th>
+            <th class="py-2 px-4">用户</th>
+            <th class="py-2 px-4 cursor-pointer hover:text-rose-400 transition select-none js-traffic-sort" data-sort-col="up">↑ 上传 <span id="traffic-sort-icon-up"></span></th>
+            <th class="py-2 px-4 cursor-pointer hover:text-rose-400 transition select-none js-traffic-sort" data-sort-col="down">↓ 下载 <span id="traffic-sort-icon-down"></span></th>
+            <th class="py-2 px-4 cursor-pointer hover:text-rose-400 transition select-none js-traffic-sort" data-sort-col="total">总计 <span id="traffic-sort-icon-total">▼</span></th>
+          </tr>
         </thead>
         <tbody class="text-gray-300" id="traffic-body">
-            <tr><td colspan="5" class="py-6 px-4 text-gray-600 text-xs text-center">点击「📊 流量」标签加载数据</td></tr>
+          <tr><td colspan="5" class="py-6 px-4 text-gray-600 text-xs text-center">点击「📊 流量」标签加载数据</td></tr>
         </tbody>
       </table>
     </div>
-    <div class="flex items-center justify-between px-4 py-2.5 border-t border-white/5">
-      <span class="text-gray-600 text-xs" id="traffic-info">共 <%= usersTraffic.total %> 人</span>
-      <div class="flex gap-1" id="traffic-pager"></div>
+    <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-t border-white/5">
+      <span class="text-gray-500 text-xs" id="traffic-info">共 - 人</span>
+      <div class="flex flex-wrap gap-1" id="traffic-pager"></div>
     </div>
   </div>
 
   <!-- 节点流量排行 -->
   <div class="glass rounded-2xl overflow-hidden">
-    <div class="p-4 border-b border-white/5">
+    <div class="p-4 border-b border-white/5 flex items-center justify-between flex-wrap gap-2">
       <h3 class="text-white text-sm font-medium">📡 节点流量排行</h3>
+      <span class="text-[11px] text-gray-500" id="node-traffic-range-label">当前统计：今日</span>
     </div>
     <div class="overflow-x-auto max-h-72 overflow-y-auto">
       <table class="w-full text-sm text-left">
         <thead class="text-gray-500 border-b border-white/5 text-xs sticky top-0" style="background:rgba(15,11,30,0.95)">
-          <tr><th class="py-2 px-4 w-8">#</th><th class="py-2 px-4">节点</th><th class="py-2 px-4">↑ 上传</th><th class="py-2 px-4">↓ 下载</th><th class="py-2 px-4">总计</th></tr>
+          <tr>
+            <th class="py-2 px-4 w-8">#</th>
+            <th class="py-2 px-4">节点</th>
+            <th class="py-2 px-4 cursor-pointer hover:text-rose-400 transition select-none js-node-traffic-sort" data-sort-col="up">↑ 上传 <span id="node-traffic-sort-icon-up"></span></th>
+            <th class="py-2 px-4 cursor-pointer hover:text-rose-400 transition select-none js-node-traffic-sort" data-sort-col="down">↓ 下载 <span id="node-traffic-sort-icon-down"></span></th>
+            <th class="py-2 px-4 cursor-pointer hover:text-rose-400 transition select-none js-node-traffic-sort" data-sort-col="total">总计 <span id="node-traffic-sort-icon-total">▼</span></th>
+          </tr>
         </thead>
         <tbody class="text-gray-300" id="node-traffic-body">
           <tr><td colspan="5" class="py-6 px-4 text-gray-600 text-xs text-center">加载中...</td></tr>
@@ -81,5 +98,16 @@ document.querySelectorAll('.js-traffic-range').forEach((btn) => {
   });
 });
 
-document.getElementById('traffic-date')?.addEventListener('change', () => switchRange('date'));
+document.getElementById('traffic-date')?.addEventListener('change', (e) => {
+  if (!e.target.value) switchRange('today');
+  else switchRange('date');
+});
+
+document.querySelectorAll('.js-traffic-sort[data-sort-col]').forEach((el) => {
+  el.addEventListener('click', () => typeof sortUserTraffic === 'function' && sortUserTraffic(el.dataset.sortCol));
+});
+
+document.querySelectorAll('.js-node-traffic-sort[data-sort-col]').forEach((el) => {
+  el.addEventListener('click', () => typeof sortNodeTraffic === 'function' && sortNodeTraffic(el.dataset.sortCol));
+});
 </script>

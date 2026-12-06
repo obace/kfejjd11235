@@ -16,7 +16,11 @@ router.get('/farm-game', (req, res) => {
 router.get('/fortune', (req, res) => {
   res.setHeader('Content-Security-Policy',
     "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'self' https://web.telegram.org https://desktop.telegram.org");
-  res.render('fortune', { nonce: res.locals.nonce || '' });
+  let fortuneStats = { uniqueUsers: 0, totalDraws: 0, totalBonusBytes: 0 };
+  try {
+    fortuneStats = require('../services/fortune').getGlobalStats();
+  } catch {}
+  res.render('fortune', { nonce: res.locals.nonce || '', fortuneStats });
 });
 
 // 支持 TG initData 认证 + 网站登录 Session 双认证
@@ -50,6 +54,8 @@ function buildPayload(user) {
     totalPlots: farm.TOTAL_PLOTS,
     seeds: st.seeds,
     seedCap: st.seedCap,
+    infinite: user.traffic_limit < 0,
+    cropHours: farm.CROP.hours,
     cropYieldGb: st.cropYieldGb,
     cropName: st.cropName,
     cropEmoji: st.cropEmoji,
@@ -69,14 +75,14 @@ function buildPayload(user) {
 // 状态
 router.post('/farm/api/state', express.json(), (req, res) => {
   const r = resolveUser(req);
-  if (r.error) return res.json({ ok: false, error: r.error });
+  if (r.error) return res.json({ ok: false, unboundTg: !!r.unboundTg, error: r.error });
   res.json(buildPayload(r.user));
 });
 
 // 播种（消耗 1 颗种子，无需选作物）
 router.post('/farm/api/plant', express.json(), (req, res) => {
   const r = resolveUser(req);
-  if (r.error) return res.json({ ok: false, error: r.error });
+  if (r.error) return res.json({ ok: false, unboundTg: !!r.unboundTg, error: r.error });
   const slot = Number(req.body?.slot);
   const result = farm.plant(r.user, slot);
   const payload = buildPayload(db.getDb().prepare('SELECT * FROM users WHERE id = ?').get(r.user.id));
@@ -86,7 +92,7 @@ router.post('/farm/api/plant', express.json(), (req, res) => {
 // 收获单块
 router.post('/farm/api/harvest', express.json(), (req, res) => {
   const r = resolveUser(req);
-  if (r.error) return res.json({ ok: false, error: r.error });
+  if (r.error) return res.json({ ok: false, unboundTg: !!r.unboundTg, error: r.error });
   const slot = Number(req.body?.slot);
   const result = farm.harvest(r.user, slot);
   const payload = buildPayload(db.getDb().prepare('SELECT * FROM users WHERE id = ?').get(r.user.id));
@@ -96,7 +102,7 @@ router.post('/farm/api/harvest', express.json(), (req, res) => {
 // 一键收获
 router.post('/farm/api/harvest-all', express.json(), (req, res) => {
   const r = resolveUser(req);
-  if (r.error) return res.json({ ok: false, error: r.error });
+  if (r.error) return res.json({ ok: false, unboundTg: !!r.unboundTg, error: r.error });
   const result = farm.harvestAll(r.user);
   const payload = buildPayload(db.getDb().prepare('SELECT * FROM users WHERE id = ?').get(r.user.id));
   res.json({ ...payload, action: result });
@@ -105,14 +111,14 @@ router.post('/farm/api/harvest-all', express.json(), (req, res) => {
 // 随机访问一个邻居农场（无好友系统，纯随机串门偷菜）
 router.post('/farm/api/visit', express.json(), (req, res) => {
   const r = resolveUser(req);
-  if (r.error) return res.json({ ok: false, error: r.error });
+  if (r.error) return res.json({ ok: false, unboundTg: !!r.unboundTg, error: r.error });
   res.json(farm.getRandomFarm(r.user));
 });
 
 // 偷一块邻居的成熟作物
 router.post('/farm/api/steal', express.json(), (req, res) => {
   const r = resolveUser(req);
-  if (r.error) return res.json({ ok: false, error: r.error });
+  if (r.error) return res.json({ ok: false, unboundTg: !!r.unboundTg, error: r.error });
   const victimId = Number(req.body?.victimId);
   const slot = Number(req.body?.slot);
   res.json(farm.steal(r.user, victimId, slot));

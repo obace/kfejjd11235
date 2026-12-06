@@ -121,61 +121,145 @@ function getTodayTraffic() {
   `).get(today);
 }
 
-function _rangeDateCondition(range) {
+function isValidDateKey(str) {
+  const s = String(str || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function normalizeTrafficRange(range) {
+  const r = String(range || '').trim();
+  if (r === 'today' || r === '7d' || r === '30d' || r === 'all') return r;
+  if (isValidDateKey(r)) return r;
+  return 'today';
+}
+
+function _rangeDateWhere(range) {
+  const norm = normalizeTrafficRange(range);
   const today = dateKeyInTimeZone(new Date(), 'Asia/Shanghai');
-  if (range === 'today') return { where: 'AND t.date = ?', params: [today] };
-  if (range === '7d') {
-    return { where: 'AND t.date >= ?', params: [dateKeyDaysAgo(6, 'Asia/Shanghai')] };
-  }
-  if (range === '30d') {
-    return { where: 'AND t.date >= ?', params: [dateKeyDaysAgo(29, 'Asia/Shanghai')] };
-  }
-  if (range === 'all') return { where: '', params: [] };
-  // 支持具体日期 YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}$/.test(range)) return { where: 'AND t.date = ?', params: [range] };
-  return { where: '', params: [] };
+  if (norm === 'today') return { where: 'WHERE date = ?', params: [today] };
+  if (norm === '7d') return { where: 'WHERE date >= ?', params: [dateKeyDaysAgo(6, 'Asia/Shanghai')] };
+  if (norm === '30d') return { where: 'WHERE date >= ?', params: [dateKeyDaysAgo(29, 'Asia/Shanghai')] };
+  if (norm === 'all') return { where: '', params: [] };
+  return { where: 'WHERE date = ?', params: [norm] };
 }
 
-function getUsersTrafficByRange(range, limit = 20, offset = 0) {
-  const { where, params } = _rangeDateCondition(range);
-  const rows = _getDb().prepare(`
-    SELECT u.id, u.username, u.name, u.avatar_url,
-      COALESCE(SUM(t.uplink), 0) as total_up,
-      COALESCE(SUM(t.downlink), 0) as total_down
-    FROM users u
-    LEFT JOIN traffic_daily t ON u.id = t.user_id ${where}
-    GROUP BY u.id
-    HAVING total_up + total_down > 0
-    ORDER BY (total_up + total_down) DESC
-    LIMIT ? OFFSET ?
-  `).all(...params, limit, offset);
-  const total = _getDb().prepare(`
-    SELECT COUNT(*) as c FROM (
-      SELECT u.id FROM users u
-      LEFT JOIN traffic_daily t ON u.id = t.user_id ${where}
-      GROUP BY u.id HAVING COALESCE(SUM(t.uplink),0) + COALESCE(SUM(t.downlink),0) > 0
-    )
-  `).get(...params).c;
-  return { rows, total };
+function _resolveTrafficSortExpr(sortBy, upExpr, downExpr) {
+  if (sortBy === 'up') return `${upExpr} DESC, (${upExpr} + ${downExpr}) DESC`;
+  if (sortBy === 'down') return `${downExpr} DESC, (${upExpr} + ${downExpr}) DESC`;
+  return `(${upExpr} + ${downExpr}) DESC`;
 }
 
-function getNodesTrafficByRange(range) {
-  const { where, params } = _rangeDateCondition(range);
-  return _getDb().prepare(`
-    SELECT n.id, n.name,
-      COALESCE(SUM(t.uplink), 0) as total_up,
-      COALESCE(SUM(t.downlink), 0) as total_down
-    FROM nodes n
-    LEFT JOIN traffic_daily t ON n.id = t.node_id ${where}
-    GROUP BY n.id
-    HAVING total_up + total_down > 0
-    ORDER BY (total_up + total_down) DESC
+function _hasTable(d, tableName) {
+  return Boolean(d.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName));
+}
+
+function getUsersTrafficByRange(range = 'today', limit = 20, offset = 0, sortBy = 'total') {
+  const d = _getDb();
+  const normRange = normalizeTrafficRange(range);
+  const safeLimit = Math.max(1, Math.min(200, parseInt(limit, 10) || 20));
+  const safeOffset = Math.max(0, parseInt(offset, 10) || 0);
+  const userCols = new Set(d.prepare('PRAGMA table_info(users)').all().map(c => c.name));
+  const avatarExpr = userCols.has('avatar_url') ? 'u.avatar_url' : 'NULL as avatar_url';
+
+  // 「全部」优先直接读增量汇总表 traffic_user_total（毫秒级且不受 120 天日表清理影响）
+  if (normRange === 'all' && _hasTable(d, 'traffic_user_total')) {
+    const tutHasData = d.prepare('SELECT 1 FROM traffic_user_total WHERE total_up > 0 OR total_down > 0 LIMIT 1').get();
+    if (tutHasData) {
+      const orderExpr = _resolveTrafficSortExpr(sortBy, 'tut.total_up', 'tut.total_down');
+      const rows = d.prepare(`
+        SELECT u.id, u.username, u.name, ${avatarExpr},
+          COALESCE(tut.total_up, 0) as total_up,
+          COALESCE(tut.total_down, 0) as total_down
+        FROM traffic_user_total tut
+        JOIN users u ON u.id = tut.user_id
+        WHERE (COALESCE(tut.total_up, 0) + COALESCE(tut.total_down, 0)) > 0
+        ORDER BY ${orderExpr}
+        LIMIT ? OFFSET ?
+      `).all(safeLimit, safeOffset);
+
+      const agg = d.prepare(`
+        SELECT COUNT(*) as c,
+          COALESCE(SUM(tut.total_up), 0) as sum_up,
+          COALESCE(SUM(tut.total_down), 0) as sum_down
+        FROM traffic_user_total tut
+        JOIN users u ON u.id = tut.user_id
+        WHERE (COALESCE(tut.total_up, 0) + COALESCE(tut.total_down, 0)) > 0
+      `).get();
+
+      return {
+        rows,
+        total: agg?.c || 0,
+        summary: { total_up: agg?.sum_up || 0, total_down: agg?.sum_down || 0 },
+      };
+    }
+  }
+
+  // 分时段排行：单次索引聚合 + JOIN users，在内存中完成排序与分页，避免重复扫表
+  const { where, params } = _rangeDateWhere(normRange);
+  const orderExpr = _resolveTrafficSortExpr(sortBy, 'agg.total_up', 'agg.total_down');
+  const allRows = d.prepare(`
+    SELECT u.id, u.username, u.name, ${avatarExpr},
+      agg.total_up, agg.total_down
+    FROM (
+      SELECT user_id,
+        COALESCE(SUM(uplink), 0) as total_up,
+        COALESCE(SUM(downlink), 0) as total_down
+      FROM traffic_daily
+      ${where}
+      GROUP BY user_id
+      HAVING (total_up + total_down) > 0
+    ) agg
+    JOIN users u ON u.id = agg.user_id
+    ORDER BY ${orderExpr}
+  `).all(...params);
+
+  let sumUp = 0;
+  let sumDown = 0;
+  for (const r of allRows) {
+    sumUp += Number(r.total_up || 0);
+    sumDown += Number(r.total_down || 0);
+  }
+
+  return {
+    rows: allRows.slice(safeOffset, safeOffset + safeLimit),
+    total: allRows.length,
+    summary: { total_up: sumUp, total_down: sumDown },
+  };
+}
+
+function getNodesTrafficByRange(range = 'today', sortBy = 'total') {
+  const d = _getDb();
+  const normRange = normalizeTrafficRange(range);
+  const { where, params } = _rangeDateWhere(normRange);
+  const nodeCols = new Set(d.prepare('PRAGMA table_info(nodes)').all().map(c => c.name));
+  const protoExpr = nodeCols.has('protocol') ? 'n.protocol' : "'vless' as protocol";
+  const activeExpr = nodeCols.has('is_active') ? 'n.is_active' : '1 as is_active';
+  const orderExpr = _resolveTrafficSortExpr(sortBy, 'agg.total_up', 'agg.total_down');
+
+  return d.prepare(`
+    SELECT n.id, n.name, ${protoExpr}, ${activeExpr},
+      agg.total_up, agg.total_down
+    FROM (
+      SELECT node_id,
+        COALESCE(SUM(uplink), 0) as total_up,
+        COALESCE(SUM(downlink), 0) as total_down
+      FROM traffic_daily
+      ${where}
+      GROUP BY node_id
+      HAVING (total_up + total_down) > 0
+    ) agg
+    JOIN nodes n ON n.id = agg.node_id
+    ORDER BY ${orderExpr}
   `).all(...params);
 }
 
 function getTrafficTrend(days = 30) {
-  const startDate = dateKeyDaysAgo(days - 1, 'Asia/Shanghai');
-  return _getDb().prepare(`
+  const safeDays = Math.max(1, Math.min(90, parseInt(days, 10) || 30));
+  const startDate = dateKeyDaysAgo(safeDays - 1, 'Asia/Shanghai');
+  const rows = _getDb().prepare(`
     SELECT date,
       COALESCE(SUM(uplink), 0) as total_up,
       COALESCE(SUM(downlink), 0) as total_down
@@ -184,6 +268,15 @@ function getTrafficTrend(days = 30) {
     GROUP BY date
     ORDER BY date ASC
   `).all(startDate);
+
+  const byDate = new Map(rows.map(r => [r.date, r]));
+  const filled = [];
+  for (let i = safeDays - 1; i >= 0; i--) {
+    const date = dateKeyDaysAgo(i, 'Asia/Shanghai');
+    const hit = byDate.get(date);
+    filled.push(hit || { date, total_up: 0, total_down: 0 });
+  }
+  return filled;
 }
 
 function getUserTrafficDailyAgg(userId, days = 30) {
@@ -246,5 +339,5 @@ module.exports = {
   init,
   recordTraffic, recordTrafficBatch, getUserTraffic, getHostTraffic,
   getGlobalTraffic, getTodayTraffic, getUsersTrafficByRange, getNodesTrafficByRange,
-  getTrafficTrend, getUserTrafficDailyAgg, cleanupTrafficHistory
+  getTrafficTrend, getUserTrafficDailyAgg, cleanupTrafficHistory, normalizeTrafficRange
 };

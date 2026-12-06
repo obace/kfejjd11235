@@ -4,12 +4,16 @@ const SUB_REASON_LABELS = {
   ok: '成功',
   ok_cache: '缓存命中',
   ok_exceeded: '超额空订阅',
+  ok_frozen: '已冻结空订阅',
   unknown_ua: 'UA 拦截',
   unknown_ua_observe: 'UA 观察放行',
   signature_invalid: '签名无效',
   signature_invalid_observe: '签名观察放行',
   token_rate_limited: 'Token 频率超限',
-  token_abuse_detected: '行为风控',
+  token_temporarily_blocked: 'Token 临时封禁',
+  token_abuse_detected: '行为风控拦截',
+  token_auto_reset_ua: '24h UA超限自动重置',
+  token_self_reset: '用户自助重置',
   ip_rate_limited: 'IP 频率超限',
   invalid_token: 'Token 无效',
   level_not_allowed: '等级不足',
@@ -28,7 +32,28 @@ function riskBadge(level) {
   const cls = r === 'high'
     ? 'bg-red-500/20 text-red-300'
     : (r === 'mid' ? 'bg-amber-500/20 text-amber-300' : 'bg-white/10 text-gray-400');
-  return '<span class="text-xs px-2 py-0.5 rounded-full ' + cls + '">' + escapeHtml(r) + '</span>';
+  const label = r === 'high' ? '高风险' : (r === 'mid' ? '中风险' : '低风险');
+  return '<span class="text-xs px-2 py-0.5 rounded-full ' + cls + '">' + escapeHtml(label) + '</span>';
+}
+
+function buildSlidingPagerHtml(page, totalPages, btnClass) {
+  if (!totalPages || totalPages <= 1) return '';
+  const start = Math.max(1, page - 4);
+  const end = Math.min(totalPages, start + 8);
+  const adjStart = Math.max(1, end - 8);
+  let html = '';
+  if (adjStart > 1) {
+    html += '<button type="button" class="' + btnClass + ' text-xs px-2 py-1 rounded bg-white/10 text-gray-400" data-page="1">1</button>';
+    if (adjStart > 2) html += '<span class="text-xs text-gray-600 px-1">…</span>';
+  }
+  for (let i = adjStart; i <= end; i++) {
+    html += '<button type="button" class="' + btnClass + ' text-xs px-2 py-1 rounded ' + (i === page ? 'bg-rose-600 text-white' : 'bg-white/10 text-gray-400') + '" data-page="' + i + '">' + i + '</button>';
+  }
+  if (end < totalPages) {
+    if (end < totalPages - 1) html += '<span class="text-xs text-gray-600 px-1">…</span>';
+    html += '<button type="button" class="' + btnClass + ' text-xs px-2 py-1 rounded bg-white/10 text-gray-400" data-page="' + totalPages + '">' + totalPages + '</button>';
+  }
+  return html;
 }
 
 function resultBadge(result) {
@@ -49,26 +74,62 @@ function fmtRate(v) {
 
 function renderOverview(overview, source) {
   const box = document.getElementById('substats-overview');
+  const invalidBox = document.getElementById('substats-invalid-tokens');
   if (!box) return;
   if (!overview) {
     box.innerHTML = '';
+    if (invalidBox) invalidBox.innerHTML = '';
     return;
   }
+  const validTotal = overview.valid_total_requests != null ? overview.valid_total_requests : (overview.total_requests || 0);
+  const validRate = overview.valid_allow_rate != null ? overview.valid_allow_rate : (overview.allow_rate || 0);
+  const validDeny = overview.valid_deny_requests != null ? overview.valid_deny_requests : (overview.deny_requests || 0);
+  const anonDeny = overview.anon_deny_requests != null ? overview.anon_deny_requests : (overview.invalid_token_requests || 0);
+
   const cards = [
-    { k: '总请求', v: fmtNum(overview.total_requests || 0), c: 'text-white' },
-    { k: '成功率', v: fmtRate(overview.allow_rate || 0), c: 'text-emerald-300' },
-    { k: '拒绝请求', v: fmtNum(overview.deny_requests || 0), c: 'text-rose-300' },
-    { k: '受影响用户', v: fmtNum(overview.denied_user_count || 0), c: 'text-amber-300' },
+    { k: '有效用户请求', v: fmtNum(validTotal), c: 'text-white', sub: '含匿名共 ' + fmtNum(overview.total_requests || 0) },
+    { k: '有效成功率', v: fmtRate(validRate), c: 'text-emerald-300', sub: '含匿名总体 ' + fmtRate(overview.allow_rate || 0) },
+    { k: '用户拦截请求', v: fmtNum(validDeny), c: 'text-rose-300', sub: '涉及 ' + fmtNum(overview.denied_user_count || 0) + ' 位用户' },
+    { k: '失效Token / 匿名拦截', v: fmtNum(anonDeny), c: 'text-amber-300', sub: 'invalid_token 等匿名请求' },
   ];
   box.innerHTML = cards.map(card =>
-    '<div class="rounded-xl bg-black/20 border border-white/5 px-3 py-2">' +
+    '<div class="rounded-xl bg-black/20 border border-white/5 px-3 py-2" title="' + escapeHtml(card.sub) + '">' +
       '<div class="text-[11px] text-gray-500">' + escapeHtml(card.k) + '</div>' +
       '<div class="text-sm font-medium ' + card.c + '">' + escapeHtml(card.v) + '</div>' +
+      '<div class="text-[10px] text-gray-600 mt-0.5">' + escapeHtml(card.sub) + '</div>' +
     '</div>'
   ).join('');
 
   if (String(source || '') === 'legacy') {
     box.innerHTML += '<div class="col-span-2 md:col-span-4 text-[11px] text-amber-400">当前为旧日志回退视图，新拒绝原因统计需等待新事件数据累积。</div>';
+  }
+
+  if (invalidBox) {
+    const tops = Array.isArray(overview.top_invalid_tokens) ? overview.top_invalid_tokens : [];
+    if (tops.length === 0) {
+      invalidBox.innerHTML = '';
+    } else {
+      invalidBox.innerHTML =
+        '<details class="rounded-xl bg-black/20 border border-white/5 px-3 py-2">' +
+          '<summary class="text-xs text-amber-300 cursor-pointer hover:text-amber-200 select-none">🔍 查看失效 Token / 匿名拦截来源 TOP（' + tops.length + ' 组，共 ' + fmtNum(anonDeny) + ' 次）</summary>' +
+          '<div class="overflow-x-auto mt-2">' +
+            '<table class="w-full text-xs">' +
+              '<thead><tr class="text-gray-500 border-b border-white/10"><th class="py-1.5 text-left">Token 前缀</th><th>拦截次数</th><th>来源 IP 数</th><th>代表 IP</th><th>最近请求</th></tr></thead>' +
+              '<tbody>' +
+                tops.map(item =>
+                  '<tr class="border-b border-white/5">' +
+                    '<td class="py-1.5 font-mono text-amber-200">' + escapeHtml(item.token_prefix || '-') + '</td>' +
+                    '<td class="text-center text-rose-300">' + escapeHtml(fmtNum(item.count || 0)) + '</td>' +
+                    '<td class="text-center text-gray-300">' + escapeHtml(fmtNum(item.ip_count || 0)) + '</td>' +
+                    '<td class="text-center font-mono text-gray-400">' + escapeHtml(item.sample_ip || '-') + '</td>' +
+                    '<td class="text-center text-gray-500">' + escapeHtml(item.last_access_display || item.last_access || '-') + '</td>' +
+                  '</tr>'
+                ).join('') +
+              '</tbody>' +
+            '</table>' +
+          '</div>' +
+        '</details>';
+    }
   }
 }
 
@@ -102,12 +163,13 @@ async function loadSubStats(page) {
   const hours = document.getElementById('substats-hours').value;
   const sort = document.getElementById('substats-sort').value;
   const high = document.getElementById('substats-high').checked ? '1' : '0';
+  const q = (document.getElementById('substats-search')?.value || '').trim();
   const container = document.getElementById('substats-result');
   const pager = document.getElementById('substats-pager');
   container.innerHTML = '<p class="text-gray-500 text-sm text-center py-2">加载中...</p>';
   pager.innerHTML = '';
   try {
-    const res = await fetch('/admin/api/sub-stats?hours=' + hours + '&page=' + page + '&sort=' + sort + '&high=' + high);
+    const res = await fetch('/admin/api/sub-stats?hours=' + encodeURIComponent(hours) + '&page=' + page + '&sort=' + encodeURIComponent(sort) + '&high=' + high + '&q=' + encodeURIComponent(q));
     const json = await res.json();
     renderOverview(json.overview, json.source);
 
@@ -135,14 +197,7 @@ async function loadSubStats(page) {
       ).join('') + '</tbody></table></div>';
 
     const totalPages = Math.ceil((json.total || 0) / (json.limit || 20));
-    if (totalPages > 1) {
-      let html = '';
-      const end = Math.min(totalPages, 10);
-      for (let i = 1; i <= end; i++) {
-        html += '<button type="button" class="js-substats-page text-xs px-2 py-1 rounded ' + (i === page ? 'bg-rose-600 text-white' : 'bg-white/10 text-gray-400') + '" data-page="' + i + '">' + i + '</button>';
-      }
-      pager.innerHTML = html;
-    }
+    pager.innerHTML = buildSlidingPagerHtml(page, totalPages, 'js-substats-page');
   } catch (e) {
     container.innerHTML = '<p class="text-red-400 text-sm">加载失败</p>';
   }
@@ -159,7 +214,7 @@ function renderMultiNodeOverview(overview) {
     { k: '观察事件', v: fmtNum(overview.total_events || 0), c: 'text-white' },
     { k: '涉及用户', v: fmtNum(overview.user_count || 0), c: 'text-emerald-300' },
     { k: '高风险(4+节点)', v: fmtNum(overview.high_count || 0), c: 'text-rose-300' },
-    { k: '中风险(2-3节点)', v: fmtNum(overview.mid_count || 0), c: 'text-amber-300' },
+    { k: '中风险(3节点)', v: fmtNum(overview.mid_count || 0), c: 'text-amber-300' },
   ];
   box.innerHTML = cards.map(card =>
     '<div class="rounded-xl bg-black/20 border border-white/5 px-3 py-2">' +
@@ -190,30 +245,30 @@ async function loadMultiNodeObservations(page) {
 
     container.innerHTML = '<div class="overflow-x-auto"><table class="w-full text-xs">' +
       '<thead><tr class="text-gray-500 border-b border-white/10">' +
-      '<th class="py-2 text-left">时间</th><th>用户</th><th>节点数</th><th>流量</th><th>节点ID</th><th>风险</th><th>详情</th>' +
+      '<th class="py-2 text-left">时间</th><th>用户</th><th>并发节点</th><th>窗口流量</th><th>涉及节点</th><th>风险</th><th>窗口</th>' +
       '</tr></thead><tbody>' +
-      json.data.map(r =>
-        '<tr class="border-b border-white/5 hover:bg-white/5">' +
-          '<td class="py-2 text-gray-400">' + escapeHtml(r.time_display || '-') + '</td>' +
-          '<td class="text-center text-white">' + escapeHtml((r.username || '-') + (r.user_id ? ' (#' + r.user_id + ')' : '')) + '</td>' +
+      json.data.map(r => {
+        const uid = Number(r.user_id || 0);
+        const userText = (r.username || '-') + (uid ? ' (#' + uid + ')' : '');
+        const userCell = uid
+          ? '<button type="button" class="js-multinode-user text-cyan-400 hover:underline" data-user-id="' + uid + '">' + escapeHtml(userText) + '</button>'
+          : escapeHtml(userText);
+        const nodeDisplay = (Array.isArray(r.node_names) && r.node_names.length ? r.node_names : (r.nodes || [])).join('、');
+        const nodeIdsTitle = (r.nodes || []).join(',');
+        return '<tr class="border-b border-white/5 hover:bg-white/5">' +
+          '<td class="py-2 text-gray-400 whitespace-nowrap">' + escapeHtml(r.time_display || '-') + '</td>' +
+          '<td class="text-center text-white">' + userCell + '</td>' +
           '<td class="text-center text-amber-300">' + escapeHtml(String(r.node_count || 0)) + '</td>' +
-          '<td class="text-center text-gray-300">' + escapeHtml(r.total_traffic_mb ? r.total_traffic_mb + ' MB' : '0 MB') + '</td>' +
-          '<td class="text-center text-gray-300 font-mono">' + escapeHtml((r.nodes || []).join(',')) + '</td>' +
+          '<td class="text-center text-gray-300 whitespace-nowrap">' + escapeHtml(r.total_traffic_mb ? r.total_traffic_mb + ' MB' : '0 MB') + '</td>' +
+          '<td class="text-left text-gray-300 max-w-xs truncate px-2" title="' + escapeHtml(nodeDisplay + (nodeIdsTitle ? ' [' + nodeIdsTitle + ']' : '')) + '">' + escapeHtml(nodeDisplay || '-') + '</td>' +
           '<td class="text-center">' + riskBadge(r.risk_level) + '</td>' +
-          '<td class="text-gray-500 truncate max-w-xs">' + escapeHtml(r.detail || '') + '</td>' +
-        '</tr>'
-      ).join('') +
+          '<td class="text-center text-gray-500">' + escapeHtml(String(r.window_seconds || 0)) + 's</td>' +
+        '</tr>';
+      }).join('') +
       '</tbody></table></div>';
 
     const totalPages = Math.ceil((json.total || 0) / (json.limit || 20));
-    if (totalPages > 1) {
-      let html = '';
-      const end = Math.min(totalPages, 10);
-      for (let i = 1; i <= end; i++) {
-        html += '<button type="button" class="js-multinode-page text-xs px-2 py-1 rounded ' + (i === page ? 'bg-rose-600 text-white' : 'bg-white/10 text-gray-400') + '" data-page="' + i + '">' + i + '</button>';
-      }
-      pager.innerHTML = html;
-    }
+    pager.innerHTML = buildSlidingPagerHtml(page, totalPages, 'js-multinode-page');
   } catch (e) {
     container.innerHTML = '<p class="text-red-400 text-sm">加载失败</p>';
   }
@@ -300,7 +355,25 @@ async function showSubStatDetail(userId, hours) {
     '</div></div>';
 
     container.innerHTML = html;
-    document.getElementById('substats-detail-title').textContent = '用户 #' + userId + ' 详情';
+    const uInfo = d.user || {};
+    const statusParts = [];
+    if (uInfo.is_blocked) statusParts.push('已封禁');
+    else if (uInfo.is_frozen) statusParts.push('已冻结');
+    else if (uInfo.id) statusParts.push('正常');
+    const titleName = uInfo.username ? (uInfo.username + ' (#' + userId + ')') : ('用户 #' + userId);
+    document.getElementById('substats-detail-title').textContent = titleName + (statusParts.length ? (' · ' + statusParts[0]) : '') + ' 详情';
+
+    const actionsBox = document.getElementById('substats-detail-actions');
+    if (actionsBox) {
+      if (uInfo.is_admin) {
+        actionsBox.innerHTML = '<span class="text-[11px] text-amber-300">管理员账号</span>';
+      } else {
+        actionsBox.innerHTML =
+          '<button type="button" class="js-substats-user-action bg-amber-600 hover:bg-amber-500 text-white text-xs px-2.5 py-1 rounded-lg transition" data-action="reset-token" data-user-id="' + userId + '" data-hours="' + hours + '">🔄 重置订阅</button>' +
+          '<button type="button" class="js-substats-user-action glass text-cyan-300 hover:bg-white/10 text-xs px-2.5 py-1 rounded-lg transition" data-action="toggle-freeze" data-user-id="' + userId + '" data-hours="' + hours + '">' + (uInfo.is_frozen ? '☀️ 解冻' : '❄️ 冻结') + '</button>' +
+          '<button type="button" class="js-substats-user-action bg-red-600 hover:bg-red-500 text-white text-xs px-2.5 py-1 rounded-lg transition" data-action="toggle-block" data-user-id="' + userId + '" data-hours="' + hours + '">' + (uInfo.is_blocked ? '🔓 解封' : '🚫 封禁') + '</button>';
+      }
+    }
   } catch (e) {
     container.innerHTML = '<p class="text-red-400 text-xs">加载失败</p>';
   }
@@ -332,6 +405,70 @@ function bindSubstatsActions() {
       loadSubStats(page);
     });
     pager.dataset.boundActions = '1';
+  }
+
+  const multinodeResult = document.getElementById('multinode-result');
+  if (multinodeResult && !multinodeResult.dataset.boundActions) {
+    multinodeResult.addEventListener('click', (e) => {
+      const userBtn = e.target.closest('.js-multinode-user');
+      if (!userBtn) return;
+      const uid = parseInt(userBtn.dataset.userId || '0', 10);
+      if (uid > 0 && typeof window.showUserDetail === 'function') {
+        window.showUserDetail(uid);
+      }
+    });
+    multinodeResult.dataset.boundActions = '1';
+  }
+
+  const detailActions = document.getElementById('substats-detail-actions');
+  if (detailActions && !detailActions.dataset.boundActions) {
+    detailActions.addEventListener('click', async (e) => {
+      const btn = e.target.closest('.js-substats-user-action');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const uid = parseInt(btn.dataset.userId || '0', 10);
+      const hrs = parseInt(btn.dataset.hours || '24', 10) || 24;
+      if (!uid || !action) return;
+      const confirmMsg = action === 'reset-token'
+        ? '确定重置该用户的订阅链接？旧订阅链接将立即失效。'
+        : (action === 'toggle-block' ? '确定切换该用户的封禁状态？' : '确定切换该用户的冻结状态？');
+      if (!confirm(confirmMsg)) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/admin/api/users/' + uid + '/' + action, {
+          method: 'POST',
+          headers: {
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': window._csrf || '',
+          },
+          body: '{}',
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          if (typeof showToast === 'function') showToast('✅ ' + (data.message || '操作成功'));
+          await showSubStatDetail(uid, hrs);
+        } else {
+          if (typeof showToast === 'function') showToast('❌ ' + (data.error || '操作失败'));
+        }
+      } catch (_) {
+        if (typeof showToast === 'function') showToast('❌ 网络错误');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    detailActions.dataset.boundActions = '1';
+  }
+
+  const searchInput = document.getElementById('substats-search');
+  if (searchInput && !searchInput.dataset.boundSearch) {
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        loadSubStats(1);
+      }
+    });
+    searchInput.dataset.boundSearch = '1';
   }
 
   if (multinodePager && !multinodePager.dataset.boundActions) {

@@ -1,15 +1,33 @@
 <!-- 节点管理 Tab -->
 <div class="tab-panel active space-y-4" data-tab="nodes">
+  <!-- 节点工具栏 -->
+  <% const deadNodesCount = nodes.filter(n => !n.is_active && !(n.remark && ['被墙', '离线', '部署中'].some(k => n.remark.includes(k)))).length; %>
+  <div class="glass rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+    <div class="text-xs text-gray-400">
+      共 <span class="text-white font-medium" id="total-node-count"><%= nodes.length %></span> 个节点，当前去重在线
+      <span class="text-emerald-400 font-medium" id="admin-total-online-count" title="最近 3 分钟内产生有效流量的去重在线用户数"><%= typeof totalOnlineUsers !== 'undefined' ? totalOnlineUsers : 0 %></span> 人，未知(失效)节点
+      <span class="<%= deadNodesCount > 0 ? 'text-red-400 font-medium' : 'text-gray-300' %>" id="dead-node-count"><%= deadNodesCount %></span> 个
+      <span id="dead-cleanup-status" class="hidden ml-2 text-amber-400"></span>
+    </div>
+    <button type="button" id="btn-cleanup-dead-nodes" data-dead-count="<%= deadNodesCount %>" class="bg-rose-600 hover:bg-rose-500 text-white text-xs px-3 py-1.5 rounded-lg transition font-medium" <%= deadNodesCount === 0 ? 'disabled style="opacity:0.45;cursor:not-allowed"' : '' %>>
+      🗑️ 一键删除全部失效节点 (<%= deadNodesCount %>)
+    </button>
+  </div>
   <!-- 移动端卡片布局 -->
   <div class="sm:hidden space-y-3">
     <% nodes.forEach(function(n) { %>
     <div class="glass rounded-2xl p-4 space-y-3" data-node-id="<%= n.id %>">
-      <div class="flex items-center justify-between">
-        <span class="font-medium text-white text-sm"><%= n.name %></span>
-        <% if (n.protocol === 'ss') { %><span class="text-[10px] bg-cyan-800/60 text-cyan-300 px-1.5 py-0.5 rounded ml-1">SS</span><% } else if (n.protocol === 'hy2') { %><span class="text-[10px] bg-amber-800/60 text-amber-300 px-1.5 py-0.5 rounded ml-1">Hy2</span><% } else { %><span class="text-[10px] bg-indigo-800/60 text-indigo-300 px-1.5 py-0.5 rounded ml-1">VLESS</span><% } %>
-        <% if (n.ip_version === 6) { %><span class="text-[10px] bg-violet-800/60 text-violet-300 px-1.5 py-0.5 rounded ml-0.5">v6</span><% } %>
-        <% if (n.traffic_rate != null && n.traffic_rate !== 1) { %><span class="text-[10px] bg-emerald-800/60 text-emerald-300 px-1.5 py-0.5 rounded ml-0.5"><%= n.traffic_rate %>x</span><% } %>
-        <div class="flex items-center gap-1.5" data-status-cell="<%= n.id %>">
+      <% const _capTb = (n.traffic_cap || 0) > 0 ? (n.traffic_cap / 1099511627776) : 0; const _capLabel = _capTb > 0 ? ((_capTb >= 10 ? _capTb.toFixed(0) : Number(_capTb.toFixed(1))) + 'TB上限') : ''; %>
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1 min-w-0">
+          <span class="font-medium text-white text-sm" data-node-name-cell="<%= n.id %>"><%= n.name %></span>
+          <% if (n.protocol === 'ss') { %><span class="text-[10px] bg-cyan-800/60 text-cyan-300 px-1.5 py-0.5 rounded">SS</span><% } else if (n.protocol === 'hy2') { %><span class="text-[10px] bg-amber-800/60 text-amber-300 px-1.5 py-0.5 rounded">Hy2</span><% } else { %><span class="text-[10px] bg-indigo-800/60 text-indigo-300 px-1.5 py-0.5 rounded">VLESS</span><% } %>
+          <% if (n.is_manual) { %><span class="text-[10px] bg-blue-500/20 text-blue-300 px-1.5 py-0.5 rounded">容器</span><% } %>
+          <% if (n.ip_version === 6) { %><span class="text-[10px] bg-violet-800/60 text-violet-300 px-1.5 py-0.5 rounded">v6</span><% } %>
+          <span class="text-[10px] bg-emerald-800/60 text-emerald-300 px-1.5 py-0.5 rounded<%= (n.traffic_rate != null && n.traffic_rate !== 1) ? '' : ' hidden' %>" data-rate-badge="<%= n.id %>"><%= n.traffic_rate %>x</span>
+          <span class="text-[10px] bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded<%= _capLabel ? '' : ' hidden' %>" data-cap-badge="<%= n.id %>"><%= _capLabel %></span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0" data-status-cell="<%= n.id %>">
           <% if (n.remark && n.remark.includes('被墙')) { %>
             <span class="inline-block w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]"></span>
             <span class="text-xs text-red-400">🧱 被墙</span>
@@ -41,8 +59,8 @@
           </select>
         </div>
         <div><span class="text-gray-500">在线</span>
-          <% const _ocm = (typeof nodeOnlineCount !== 'undefined' && nodeOnlineCount.get(n.id)) || 0; %>
-          <span class="block mt-0.5 text-xs <%= _ocm > 0 ? 'text-emerald-400' : 'text-gray-500' %>"><%= _ocm %> 人</span>
+          <% const _ocm = (typeof nodeOnlineCount !== 'undefined' && n.is_active && nodeOnlineCount.get(n.id)) || 0; %>
+          <span class="block mt-0.5 text-xs <%= _ocm > 0 ? 'text-emerald-400' : 'text-gray-500' %>" data-online-cell="<%= n.id %>"><%= _ocm %> 人</span>
         </div>
         <div><span class="text-gray-500">Agent</span>
           <span class="block mt-0.5" data-agent-cell="<%= n.id %>">
@@ -53,15 +71,12 @@
             <% } %>
           </span>
         </div>
-        <div><span class="text-gray-500">最后检测</span><span class="block text-gray-500 mt-0.5"><%= n.last_check || '-' %></span></div>
+        <div><span class="text-gray-500">最后检测(北京)</span><span class="block text-gray-500 mt-0.5" data-last-check-cell="<%= n.id %>"><%= n.last_check_display || n.last_check || '-' %></span></div>
       </div>
-      <div class="flex gap-2 pt-1 border-t border-white/5">
-        <button data-id="<%= n.id %>" data-name="<%= n.name %>" data-host="<%= n.host %>" class="js-open-node-edit text-rose-400 hover:text-rose-300 text-xs">编辑</button>
-        <button data-node-id="<%= n.id %>" class="js-restart-xray text-amber-400 hover:text-amber-300 text-xs">重启</button>
-        <form method="POST" action="/admin/api/nodes/<%= n.id %>/delete" class="inline">
-          <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-          <button type="button" class="js-delete-node-btn text-red-400 hover:text-red-300 text-xs">删除</button>
-        </form>
+      <div class="flex gap-3 pt-1 border-t border-white/5">
+        <button type="button" data-id="<%= n.id %>" data-name="<%= n.name %>" data-host="<%= n.host %>" class="js-open-node-edit text-rose-400 hover:text-rose-300 text-xs">编辑</button>
+        <button type="button" data-node-id="<%= n.id %>" class="js-restart-xray text-amber-400 hover:text-amber-300 text-xs">重启</button>
+        <button type="button" data-node-id="<%= n.id %>" data-node-name="<%= n.name %>" class="js-delete-node-btn text-red-400 hover:text-red-300 text-xs">删除</button>
       </div>
     </div>
     <% }); %>
@@ -74,13 +89,14 @@
         <thead class="text-gray-500 border-b border-white/5 text-xs">
           <tr>
             <th class="py-3 px-4">名称</th><th class="py-3 px-4">地址</th><th class="py-3 px-4">端口</th>
-            <th class="py-3 px-4">用户组</th><th class="py-3 px-4">在线</th><th class="py-3 px-4">状态</th><th class="py-3 px-4">Agent</th><th class="py-3 px-4 hidden md:table-cell">最后检测</th><th class="py-3 px-4">操作</th>
+            <th class="py-3 px-4">用户组</th><th class="py-3 px-4">在线</th><th class="py-3 px-4">状态</th><th class="py-3 px-4">Agent</th><th class="py-3 px-4 hidden md:table-cell">最后检测(北京)</th><th class="py-3 px-4">操作</th>
           </tr>
         </thead>
         <tbody class="text-gray-300">
           <% nodes.forEach(function(n) { %>
           <tr class="border-b border-white/5 hover:bg-white/[0.02]" data-node-id="<%= n.id %>">
-            <td class="py-3 px-4 font-medium text-white text-xs"><%= n.name %> <% if (n.protocol === 'ss') { %><span class="text-[10px] bg-cyan-800/60 text-cyan-300 px-1.5 py-0.5 rounded">SS</span><% } else if (n.protocol === 'hy2') { %><span class="text-[10px] bg-amber-800/60 text-amber-300 px-1.5 py-0.5 rounded">Hy2</span><% } else { %><span class="text-[10px] bg-indigo-800/60 text-indigo-300 px-1.5 py-0.5 rounded">VLESS</span><% } %><% if (n.traffic_rate != null && n.traffic_rate !== 1) { %> <span class="text-[10px] bg-emerald-800/60 text-emerald-300 px-1.5 py-0.5 rounded"><%= n.traffic_rate %>x</span><% } %></td>
+            <% const _capTbD = (n.traffic_cap || 0) > 0 ? (n.traffic_cap / 1099511627776) : 0; const _capLabelD = _capTbD > 0 ? ((_capTbD >= 10 ? _capTbD.toFixed(0) : Number(_capTbD.toFixed(1))) + 'TB上限') : ''; %>
+            <td class="py-3 px-4 font-medium text-white text-xs"><span data-node-name-cell="<%= n.id %>"><%= n.name %></span> <% if (n.protocol === 'ss') { %><span class="text-[10px] bg-cyan-800/60 text-cyan-300 px-1.5 py-0.5 rounded">SS</span><% } else if (n.protocol === 'hy2') { %><span class="text-[10px] bg-amber-800/60 text-amber-300 px-1.5 py-0.5 rounded">Hy2</span><% } else { %><span class="text-[10px] bg-indigo-800/60 text-indigo-300 px-1.5 py-0.5 rounded">VLESS</span><% } %><% if (n.is_manual) { %> <span class="text-[10px] bg-blue-500/20 text-blue-300 px-1.5 py-0.5 rounded">容器</span><% } %><% if (n.ip_version === 6) { %> <span class="text-[10px] bg-violet-800/60 text-violet-300 px-1.5 py-0.5 rounded">v6</span><% } %> <span class="text-[10px] bg-emerald-800/60 text-emerald-300 px-1.5 py-0.5 rounded<%= (n.traffic_rate != null && n.traffic_rate !== 1) ? '' : ' hidden' %>" data-rate-badge="<%= n.id %>"><%= n.traffic_rate %>x</span> <span class="text-[10px] bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded<%= _capLabelD ? '' : ' hidden' %>" data-cap-badge="<%= n.id %>"><%= _capLabelD %></span></td>
             <td class="py-3 px-4">
               <code class="block text-xs text-gray-400 truncate font-mono" style="max-width:180px" id="host-display-<%= n.id %>" title="<%= n.host %>"><%= n.host %></code>
             </td>
@@ -93,8 +109,8 @@
               </select>
             </td>
             <td class="py-3 px-4">
-              <% const _oc = (typeof nodeOnlineCount !== 'undefined' && nodeOnlineCount.get(n.id)) || 0; %>
-              <span class="text-xs <%= _oc > 0 ? 'text-emerald-400' : 'text-gray-500' %>"><%= _oc %> 人</span>
+              <% const _oc = (typeof nodeOnlineCount !== 'undefined' && n.is_active && nodeOnlineCount.get(n.id)) || 0; %>
+              <span class="text-xs <%= _oc > 0 ? 'text-emerald-400' : 'text-gray-500' %>" data-online-cell="<%= n.id %>"><%= _oc %> 人</span>
             </td>
             <td class="py-3 px-4" data-status-cell="<%= n.id %>">
               <div class="flex items-center gap-1.5">
@@ -126,14 +142,11 @@
                 <span class="inline-block w-2.5 h-2.5 rounded-full bg-gray-600" title="Agent 离线"></span>
               <% } %>
             </td>
-            <td class="py-3 px-4 text-xs text-gray-500 hidden md:table-cell"><%= n.last_check || '-' %></td>
+            <td class="py-3 px-4 text-xs text-gray-500 hidden md:table-cell" data-last-check-cell="<%= n.id %>"><%= n.last_check_display || n.last_check || '-' %></td>
             <td class="py-3 px-4 space-x-2">
-              <button data-id="<%= n.id %>" data-name="<%= n.name %>" data-host="<%= n.host %>" class="js-open-node-edit text-rose-400 hover:text-rose-300 text-xs">编辑</button>
-              <button data-node-id="<%= n.id %>" class="js-restart-xray text-amber-400 hover:text-amber-300 text-xs">重启</button>
-              <form method="POST" action="/admin/api/nodes/<%= n.id %>/delete" class="inline">
-                <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-                <button type="button" class="js-delete-node-btn text-red-400 hover:text-red-300 text-xs">删除</button>
-              </form>
+              <button type="button" data-id="<%= n.id %>" data-name="<%= n.name %>" data-host="<%= n.host %>" class="js-open-node-edit text-rose-400 hover:text-rose-300 text-xs">编辑</button>
+              <button type="button" data-node-id="<%= n.id %>" class="js-restart-xray text-amber-400 hover:text-amber-300 text-xs">重启</button>
+              <button type="button" data-node-id="<%= n.id %>" data-node-name="<%= n.name %>" class="js-delete-node-btn text-red-400 hover:text-red-300 text-xs">删除</button>
             </td>
           </tr>
           <% }); %>
@@ -148,7 +161,7 @@
     <form id="smart-deploy-form" method="POST" action="/admin/api/nodes/deploy-smart" class="px-4 pb-4 grid grid-cols-2 gap-3">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
       <input type="text" name="host" placeholder="服务器 IP *" required class="bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-      <input type="password" name="ssh_password" placeholder="SSH 密码 *" required minlength="1" class="bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
+      <input type="password" name="ssh_password" placeholder="SSH 密码（默认 Xiaoshihou886）" class="bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
       <input type="number" name="ssh_port" placeholder="SSH 端口（默认 22）" min="1" max="65535" class="bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
       <input type="text" name="ssh_user" placeholder="SSH 用户名（默认 root）" class="bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
 
@@ -271,8 +284,12 @@
           <input type="text" name="name" id="node-edit-name" required class="mt-1 w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
         </div>
         <div>
-          <label class="text-xs text-gray-400">节点 IP</label>
+          <label class="text-xs text-gray-400">连接地址（IP / 域名）</label>
           <input type="text" name="host" id="node-edit-host" required class="mt-1 w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
+        </div>
+        <div id="node-ssh-host-wrap" class="hidden">
+          <label class="text-xs text-gray-400">SSH 管理地址（独立管理 IP 时保留原值，不会误改）</label>
+          <input type="text" name="ssh_host" id="node-edit-ssh-host" class="mt-1 w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
         </div>
         <div>
           <label class="text-xs text-gray-400">流量上限（TB，同机节点共享，0=不限）</label>
@@ -314,34 +331,55 @@
 </div>
 
 <script nonce="<%= nonce %>">
+let _editingIsManual = false;
+
+function formatCapBadgeText(capBytes) {
+  const cap = Number(capBytes || 0);
+  if (!cap || cap <= 0) return '';
+  const tb = cap / 1099511627776;
+  return (tb >= 10 ? tb.toFixed(0) : Number(tb.toFixed(1))) + 'TB上限';
+}
+
 function openNodeEditModal(id, name, host) {
   const modal = document.getElementById('node-edit-modal');
   const form = document.getElementById('node-edit-form');
+  const submitBtn = document.getElementById('node-edit-submit');
+  _editingIsManual = false;
   document.getElementById('node-edit-id').value = id;
   document.getElementById('node-edit-name').value = name || '';
   document.getElementById('node-edit-host').value = host || '';
   document.getElementById('node-edit-cap').value = '0';
   document.getElementById('node-edit-rate').value = '1';
+  const sshWrap = document.getElementById('node-ssh-host-wrap');
+  const sshInput = document.getElementById('node-edit-ssh-host');
+  if (sshWrap) sshWrap.classList.add('hidden');
+  if (sshInput) sshInput.value = '';
   const sniEl = document.getElementById('node-edit-sni');
   if (sniEl) sniEl.value = '';
+  if (submitBtn) { submitBtn.textContent = '保存'; submitBtn.disabled = false; }
   document.getElementById('node-core-vars')?.classList.add('hidden');
   form.action = '/admin/api/nodes/' + id + '/update-basic';
   modal.classList.remove('hidden');
-  // 加载当前流量上限
+  // 加载节点详细配置与流量上限
   fetch('/admin/api/nodes/' + id + '/info', { cache: 'no-store', headers: { 'X-CSRF-Token': window._csrf || '' } })
     .then(r => r.json()).then(d => {
+      if (String(document.getElementById('node-edit-id').value) !== String(id)) return;
       if (d.traffic_cap) document.getElementById('node-edit-cap').value = (d.traffic_cap / 1099511627776).toFixed(2);
       document.getElementById('node-edit-rate').value = d.traffic_rate ?? 1;
-      // 容器/手动节点:展示部署用的 NODE_ID 与 AGENT_TOKEN
+      _editingIsManual = d.is_manual === 1 || d.is_manual === true;
+      // 容器/手动节点:展示部署用的 NODE_ID 与 AGENT_TOKEN；SSH 节点展示 ssh_host
       const box = document.getElementById('node-core-vars');
-      if (box && (d.is_manual === 1 || d.is_manual === true)) {
+      if (box && _editingIsManual) {
         document.getElementById('node-core-id').textContent = d.node_id;
         document.getElementById('node-core-token').textContent = d.agent_token || '';
         document.getElementById('node-edit-insecure').checked = !!d.allow_insecure;
         if (sniEl) sniEl.value = d.sni || '';
         box.classList.remove('hidden');
-      } else if (box) {
-        box.classList.add('hidden');
+        if (sshWrap) sshWrap.classList.add('hidden');
+      } else {
+        if (box) box.classList.add('hidden');
+        if (sshInput) sshInput.value = d.ssh_host || host || '';
+        if (sshWrap) sshWrap.classList.remove('hidden');
       }
     }).catch(() => {});
 }
@@ -358,17 +396,84 @@ function closeNodeEditModal() {
   document.getElementById('node-edit-modal').classList.add('hidden');
 }
 
-function submitNodeEdit(form) {
+function applyNodeBasicToDom(node) {
+  if (!node || !node.id) return;
+  const id = String(node.id);
+  document.querySelectorAll('[data-node-name-cell="' + id + '"]').forEach((el) => {
+    el.textContent = node.name;
+  });
+  ['host-display-' + id, 'host-display-m-' + id].forEach((domId) => {
+    const el = document.getElementById(domId);
+    if (el) {
+      el.textContent = node.host;
+      el.title = node.host;
+    }
+  });
+  document.querySelectorAll('.js-open-node-edit[data-id="' + id + '"]').forEach((btn) => {
+    btn.dataset.name = node.name;
+    btn.dataset.host = node.host;
+  });
+  document.querySelectorAll('.js-delete-node-btn[data-node-id="' + id + '"]').forEach((btn) => {
+    btn.dataset.nodeName = node.name;
+  });
+  const rate = Number(node.traffic_rate ?? 1);
+  document.querySelectorAll('[data-rate-badge="' + id + '"]').forEach((el) => {
+    if (rate !== 1) {
+      el.textContent = rate + 'x';
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
+  });
+}
+
+async function submitNodeEditAjax(form) {
+  const id = document.getElementById('node-edit-id').value;
   const name = (form.name.value || '').trim();
   const host = (form.host.value || '').trim();
-  if (!name) { toast('节点名称不能为空', 2200, 'error'); return false; }
-  if (!host) { toast('节点 IP 不能为空', 2200, 'error'); return false; }
-  form.name.value = name;
-  form.host.value = host;
+  if (!name) { toast('节点名称不能为空', 2200, 'error'); return; }
+  if (!host) { toast('连接地址不能为空', 2200, 'error'); return; }
+
+  const payload = {
+    name,
+    host,
+    traffic_rate: form.traffic_rate ? form.traffic_rate.value : '1',
+  };
+  if (_editingIsManual) {
+    payload.sni = document.getElementById('node-edit-sni')?.value || '';
+    payload.allow_insecure = document.getElementById('node-edit-insecure')?.checked ? 1 : 0;
+  } else {
+    const sshHostVal = (document.getElementById('node-edit-ssh-host')?.value || '').trim();
+    if (sshHostVal) payload.ssh_host = sshHostVal;
+  }
+
   const btn = document.getElementById('node-edit-submit');
   btn.textContent = '保存中...';
   btn.disabled = true;
-  return true;
+  try {
+    const res = await fetch('/admin/api/nodes/' + id + '/update-basic', {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': window._csrf || ''
+      },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      toast('❌ ' + (data.error || '保存失败'), 3000, 'error');
+      return;
+    }
+    applyNodeBasicToDom(data.node || { id, name, host, traffic_rate: payload.traffic_rate });
+    closeNodeEditModal();
+    toast('✅ 节点信息已保存', 2200);
+  } catch (_) {
+    toast('❌ 网络异常，保存失败', 3000, 'error');
+  } finally {
+    btn.textContent = '保存';
+    btn.disabled = false;
+  }
 }
 
 // 滑块开关切换
@@ -433,33 +538,38 @@ function updateDeployHint() {
 // 统一部署表单校验
 function validateSmartDeploy(form) {
   const host = form.host.value.trim();
-  const pwd = form.ssh_password.value;
   const vless = form.enable_vless.checked;
   const ss = form.enable_ss.checked;
   const hy2 = form.enable_hy2?.checked || false;
   if (!vless && !ss && !hy2) { toast('请至少选择一个协议', 2500, 'error'); return false; }
   if (!host) { toast('请填写服务器 IP', 2500, 'error'); form.host.focus(); return false; }
-  if (!pwd) { toast('请填写 SSH 密码', 2500, 'error'); form.ssh_password.focus(); return false; }
   const btn = document.getElementById('deploy-btn');
   btn.textContent = '⏳ 部署中...';
   btn.classList.add('btn-loading');
   return true;
 }
 
-// 重启 Xray
+// 重启节点核心服务
 async function restartXray(nodeId, btn) {
   const origText = btn.textContent;
   btn.textContent = '⏳';
   btn.disabled = true;
   try {
     const resp = await fetch(`/admin/api/nodes/${nodeId}/restart-xray`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
+      method: 'POST', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
       body: JSON.stringify({})
     });
-    const data = await resp.json();
-    btn.textContent = data.success ? '✅' : '❌';
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.success) {
+      btn.textContent = '✅';
+      toast('✅ 重启指令已执行', 2000);
+    } else {
+      btn.textContent = '❌';
+      toast('❌ ' + (data.error || '重启失败'), 3000, 'error');
+    }
   } catch {
     btn.textContent = '❌';
+    toast('❌ 网络错误，重启失败', 3000, 'error');
   }
   setTimeout(() => { btn.textContent = origText; btn.disabled = false; }, 2000);
 }
@@ -488,8 +598,34 @@ document.querySelectorAll('.js-restart-xray').forEach((btn) => {
 
 document.querySelectorAll('.js-delete-node-btn').forEach((btn) => {
   btn.addEventListener('click', async function onDeleteNode() {
-    const ok = await _confirm('确定删除？将停止远端 Xray 和 Agent 服务');
-    if (ok) this.closest('form')?.submit();
+    const nodeId = this.dataset.nodeId;
+    const nodeName = this.dataset.nodeName || '';
+    if (!nodeId) return;
+    const ok = await _confirm(`确定删除节点 ${nodeName || '#' + nodeId}？将停止远端 Xray 和 Agent 服务`);
+    if (!ok) return;
+    this.disabled = true;
+    try {
+      const res = await fetch('/admin/api/nodes/' + nodeId + '/delete', {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': window._csrf || ''
+        },
+        body: '{}'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        toast('❌ ' + (data.error || '删除失败'), 3000, 'error');
+        this.disabled = false;
+        return;
+      }
+      removeDeletedNodesFromDom([Number(nodeId)]);
+      toast('✅ 已删除节点 ' + (data.name || nodeName), 2500);
+    } catch (_) {
+      toast('❌ 网络异常，删除失败', 3000, 'error');
+      this.disabled = false;
+    }
   });
 });
 
@@ -511,14 +647,28 @@ document.querySelectorAll('.js-close-node-edit').forEach((btn) => {
 });
 
 document.getElementById('node-edit-form')?.addEventListener('submit', function onNodeEditSubmit(e) {
-  if (!submitNodeEdit(this)) e.preventDefault();
+  e.preventDefault();
+  submitNodeEditAjax(this);
 });
 
 document.getElementById('btn-save-traffic-cap')?.addEventListener('click', async () => {
   const id = document.getElementById('node-edit-id').value;
-  const cap_tb = document.getElementById('node-edit-cap').value;
-  const res = await fetch('/admin/api/nodes/' + id + '/traffic-cap', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' }, body: JSON.stringify({ cap_tb }) });
-  toast(res.ok ? '✅ 流量上限已设置（同机节点已同步）' : '❌ 设置失败');
+  const cap_tb = parseFloat(document.getElementById('node-edit-cap').value || '0') || 0;
+  const res = await fetch('/admin/api/nodes/' + id + '/traffic-cap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
+    body: JSON.stringify({ cap_tb })
+  });
+  if (res.ok) {
+    const label = formatCapBadgeText(Math.max(0, cap_tb) * 1099511627776);
+    document.querySelectorAll('[data-cap-badge="' + id + '"]').forEach((el) => {
+      if (label) { el.textContent = label; el.classList.remove('hidden'); }
+      else { el.classList.add('hidden'); }
+    });
+    toast('✅ 流量上限已设置（同机节点已同步）');
+  } else {
+    toast('❌ 设置失败', 3000, 'error');
+  }
 });
 
 document.getElementById('btn-copy-core-vars')?.addEventListener('click', () => {
@@ -576,4 +726,266 @@ document.getElementById('manual-node-form')?.addEventListener('submit', async fu
   }
 });
 
+
+// 一键后台静默删除全部未知（失效）节点
+let _deadCleanupPollTimer = null;
+let _wasDeadCleanupRunning = false;
+
+function recomputeNodeToolbarCounts(serverTotal, serverDead) {
+  const domTotal = document.querySelectorAll('tbody [data-node-id]').length;
+  const totalCount = (typeof serverTotal === 'number' && serverTotal >= 0) ? serverTotal : domTotal;
+  const domDead = Array.from(document.querySelectorAll('tbody [data-status-cell]'))
+    .filter((cell) => (cell.textContent || '').includes('未知')).length;
+  const deadCount = (typeof serverDead === 'number' && serverDead >= 0) ? serverDead : domDead;
+
+  const totalEl = document.getElementById('total-node-count');
+  if (totalEl) totalEl.textContent = String(totalCount);
+
+  const deadEl = document.getElementById('dead-node-count');
+  if (deadEl) {
+    deadEl.textContent = String(deadCount);
+    deadEl.className = deadCount > 0 ? 'text-red-400 font-medium' : 'text-gray-300';
+  }
+
+  const btn = document.getElementById('btn-cleanup-dead-nodes');
+  if (btn) {
+    btn.dataset.deadCount = String(deadCount);
+    if (!_wasDeadCleanupRunning) {
+      btn.textContent = '🗑️ 一键删除全部失效节点 (' + deadCount + ')';
+      if (deadCount <= 0) {
+        btn.disabled = true;
+        btn.style.opacity = '0.45';
+        btn.style.cursor = 'not-allowed';
+      } else {
+        btn.disabled = false;
+        btn.style.opacity = '';
+        btn.style.cursor = '';
+      }
+    }
+  }
+}
+
+function removeDeletedNodesFromDom(deletedIds) {
+  if (!Array.isArray(deletedIds) || deletedIds.length === 0) return;
+  let removedAny = false;
+  deletedIds.forEach((id) => {
+    const els = document.querySelectorAll('[data-node-id="' + id + '"]');
+    if (els.length > 0) {
+      els.forEach((el) => el.remove());
+      removedAny = true;
+    }
+  });
+  if (removedAny) recomputeNodeToolbarCounts();
+}
+
+function applyDeadCleanupUi(status) {
+  const btn = document.getElementById('btn-cleanup-dead-nodes');
+  const statusEl = document.getElementById('dead-cleanup-status');
+  if (!status) return;
+
+  removeDeletedNodesFromDom(status.deletedIds);
+
+  if (status.running) {
+    _wasDeadCleanupRunning = true;
+    if (statusEl) {
+      const cur = status.currentNodeName ? ': ' + status.currentNodeName : '';
+      statusEl.textContent = '⏳ 后台静默清理中 (' + status.processedNodes + '/' + status.totalNodes + ')' + cur;
+      statusEl.classList.remove('hidden');
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.style.opacity = '0.65';
+      btn.style.cursor = 'not-allowed';
+      btn.textContent = '⏳ 后台清理中 (' + status.processedNodes + '/' + status.totalNodes + ')...';
+    }
+    if (!_deadCleanupPollTimer) {
+      _deadCleanupPollTimer = setTimeout(() => {
+        _deadCleanupPollTimer = null;
+        pollDeadCleanupStatus();
+      }, 3000);
+    }
+  } else {
+    if (_wasDeadCleanupRunning) {
+      _wasDeadCleanupRunning = false;
+      if (status.error) {
+        toast('⚠️ 后台清理部分完成：已删除 ' + (status.deletedNodes || 0) + ' 个节点（' + status.error + '）', 4000, 'warning');
+      } else {
+        toast('✅ 后台静默清理完成，已删除 ' + (status.deletedNodes || 0) + ' 个失效节点', 3500);
+      }
+    }
+    if (statusEl) {
+      statusEl.textContent = '';
+      statusEl.classList.add('hidden');
+    }
+    if (btn) {
+      const deadCount = parseInt(btn.dataset.deadCount || '0', 10) || 0;
+      btn.textContent = '🗑️ 一键删除全部失效节点 (' + deadCount + ')';
+      if (deadCount <= 0) {
+        btn.disabled = true;
+        btn.style.opacity = '0.45';
+        btn.style.cursor = 'not-allowed';
+      } else {
+        btn.disabled = false;
+        btn.style.opacity = '';
+        btn.style.cursor = '';
+      }
+    }
+  }
+}
+
+async function pollDeadCleanupStatus() {
+  try {
+    const res = await fetch('/admin/api/nodes/cleanup-dead/status', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    if (data && data.ok && data.status) {
+      applyDeadCleanupUi(data.status);
+    }
+  } catch (_) {}
+}
+
+document.getElementById('btn-cleanup-dead-nodes')?.addEventListener('click', async function onCleanupDeadNodes() {
+  const deadCount = parseInt(this.dataset.deadCount || '0', 10) || 0;
+  if (deadCount <= 0) {
+    toast('当前没有未知状态的失效节点', 2500, 'info');
+    return;
+  }
+  const ok = await _confirm(
+    '确定在后台静默删除全部 ' + deadCount + ' 个未知（失效）节点吗？\n\n清理将在后台分批执行，不会阻塞面板和在线节点使用，您可以继续其他操作。'
+  );
+  if (!ok) return;
+
+  this.disabled = true;
+  this.style.opacity = '0.65';
+  try {
+    const res = await fetch('/admin/api/nodes/cleanup-dead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      toast('❌ ' + (data.error || '启动清理失败'), 3000, 'error');
+      this.disabled = false;
+      this.style.opacity = '';
+      return;
+    }
+    if (data.started) {
+      toast('✅ 已在后台静默清理 ' + data.count + ' 个失效节点，您可继续其他操作', 3500);
+    } else if (data.alreadyRunning) {
+      toast('⏳ 后台已有清理任务正在执行', 2500, 'info');
+    } else {
+      toast(data.message || '当前没有未知状态的失效节点', 2500, 'info');
+    }
+    if (data.status) applyDeadCleanupUi(data.status);
+  } catch (_) {
+    toast('❌ 网络错误', 3000, 'error');
+    this.disabled = false;
+    this.style.opacity = '';
+  }
+});
+
+function renderNodeStatusCell(cell, info, isDesktop) {
+  const remark = String(info?.remark || '');
+  const isActive = !!info?.isActive;
+  let dotClass = 'inline-block w-2.5 h-2.5 rounded-full bg-gray-500';
+  let labelClass = 'text-xs text-gray-500';
+  let labelText = '未知';
+  let titleText = '';
+
+  if (remark.includes('被墙')) {
+    dotClass = 'inline-block w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]';
+    labelClass = 'text-xs text-red-400';
+    labelText = '🧱 被墙';
+    titleText = remark;
+  } else if (remark.includes('离线')) {
+    dotClass = 'inline-block w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]';
+    labelClass = 'text-xs text-red-400';
+    labelText = '离线';
+    titleText = remark;
+  } else if (remark.includes('部署中')) {
+    dotClass = 'inline-block w-2.5 h-2.5 rounded-full bg-yellow-400 shadow-[0_0_6px_rgba(250,204,21,0.6)]';
+    labelClass = 'text-xs text-yellow-400';
+    labelText = '部署中';
+  } else if (isActive) {
+    dotClass = 'inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]';
+    labelClass = 'text-xs text-emerald-400';
+    labelText = '在线';
+  }
+
+  const wrap = document.createElement('div');
+  wrap.className = 'flex items-center gap-1.5';
+  const dot = document.createElement('span');
+  dot.className = dotClass;
+  const label = document.createElement('span');
+  label.className = labelClass;
+  label.textContent = labelText;
+  if (titleText && isDesktop) label.title = titleText;
+  wrap.appendChild(dot);
+  wrap.appendChild(label);
+
+  if (isDesktop && remark && !['被墙', '离线', '部署中'].some((k) => remark.includes(k))) {
+    const extra = document.createElement('span');
+    extra.className = 'text-xs text-gray-500';
+    extra.title = remark;
+    extra.textContent = '(' + remark.substring(0, 15) + ')';
+    wrap.appendChild(extra);
+  }
+
+  cell.textContent = '';
+  if (isDesktop) {
+    cell.appendChild(wrap);
+  } else {
+    cell.appendChild(dot);
+    cell.appendChild(label);
+  }
+}
+
+async function refreshAdminNodesOnlineStatus() {
+  const panel = document.querySelector('.tab-panel[data-tab="nodes"]');
+  if (!panel || !panel.classList.contains('active') || document.hidden) return;
+  try {
+    const res = await fetch('/admin/api/nodes/online-status', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.ok || !data.nodes) return;
+
+    const totalOnlineEl = document.getElementById('admin-total-online-count');
+    if (totalOnlineEl) totalOnlineEl.textContent = String(data.totalOnline || 0);
+
+    Object.entries(data.nodes).forEach(([id, info]) => {
+      const onlineCount = Number(info?.online || 0);
+      document.querySelectorAll('[data-online-cell="' + id + '"]').forEach((el) => {
+        el.textContent = onlineCount + ' 人';
+        const isBlock = el.classList.contains('block');
+        el.className = (isBlock ? 'block mt-0.5 text-xs ' : 'text-xs ') + (onlineCount > 0 ? 'text-emerald-400' : 'text-gray-500');
+      });
+
+      document.querySelectorAll('[data-agent-cell="' + id + '"]').forEach((el) => {
+        el.textContent = '';
+        const dot = document.createElement('span');
+        dot.className = info?.agentOnline
+          ? 'inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]'
+          : 'inline-block w-2.5 h-2.5 rounded-full bg-gray-600';
+        dot.title = info?.agentOnline ? 'Agent 在线' : 'Agent 离线';
+        el.appendChild(dot);
+      });
+
+      document.querySelectorAll('[data-status-cell="' + id + '"]').forEach((el) => {
+        renderNodeStatusCell(el, info, el.tagName === 'TD');
+      });
+
+      document.querySelectorAll('[data-last-check-cell="' + id + '"]').forEach((el) => {
+        el.textContent = info?.lastCheck || '-';
+      });
+    });
+    recomputeNodeToolbarCounts(data.totalNodes, data.deadCount);
+  } catch (_) { /* 忽略轮询失败 */ }
+}
+
+pollDeadCleanupStatus();
+setInterval(refreshAdminNodesOnlineStatus, 10000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshAdminNodesOnlineStatus();
+});
 </script>

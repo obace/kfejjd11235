@@ -2,12 +2,64 @@ const express = require('express');
 const db = require('../../services/database');
 const deployService = require('../../services/deploy');
 const agentWs = require('../../services/agent-ws');
+const nodeCleanup = require('../../services/nodeCleanup');
 const logger = require('../../services/logger');
 const { emitSyncNode } = require('../../services/configEvents');
 const { parseIntId, isValidHost } = require('../../utils/validators');
 const { asyncHandler } = require('../../utils/asyncHandler');
+const { getOnlineCache } = require('../../services/health');
+const { buildOnlineAgentSet } = require('../../utils/agentMap');
+const { formatDateTimeInTimeZone } = require('../../utils/time');
 
 const router = express.Router();
+
+function wantsJson(req) {
+  const accept = req.headers.accept || '';
+  const contentType = req.headers['content-type'] || '';
+  return req.xhr || accept.includes('application/json') || contentType.includes('application/json');
+}
+
+function isDeadUnknownNode(node) {
+  if (!node || node.is_active) return false;
+  const remark = String(node.remark || '');
+  return !['被墙', '离线', '部署中'].some((k) => remark.includes(k));
+}
+
+function buildNodesOnlineSnapshot(rawNodes = db.getAllNodes()) {
+  const allNodes = rawNodes.map((n) => ({
+    ...n,
+    last_check_display: n.last_check ? formatDateTimeInTimeZone(n.last_check, 'Asia/Shanghai') : '-',
+  }));
+  const onlineAgents = buildOnlineAgentSet(agentWs.getConnectedAgents(), allNodes);
+  const onlineCache = getOnlineCache();
+  const rawNodeCounts = new Map();
+  if (onlineCache.full && Array.isArray(onlineCache.full.nodes)) {
+    for (const entry of onlineCache.full.nodes) {
+      rawNodeCounts.set(Number(entry.nodeId), entry.count || 0);
+    }
+  }
+  const nodeOnlineCount = new Map();
+  const activeUsers = new Set();
+  const nodeUsersMap = onlineCache.full?.nodeUsers;
+  for (const n of allNodes) {
+    const id = Number(n.id);
+    if (!n.is_active) {
+      nodeOnlineCount.set(id, 0);
+      continue;
+    }
+    nodeOnlineCount.set(id, rawNodeCounts.get(id) || 0);
+    if (nodeUsersMap instanceof Map) {
+      const usersOnNode = nodeUsersMap.get(id);
+      if (usersOnNode) {
+        for (const uid of usersOnNode) activeUsers.add(Number(uid));
+      }
+    }
+  }
+  const totalOnlineUsers = nodeUsersMap instanceof Map
+    ? activeUsers.size
+    : Number(onlineCache?.summary?.online || 0);
+  return { allNodes, onlineAgents, nodeOnlineCount, totalOnlineUsers };
+}
 
 function findDuplicateNodeName(name, excludeId = null) {
   const trimmedName = String(name || '').trim();
@@ -18,11 +70,31 @@ function findDuplicateNodeName(name, excludeId = null) {
   return duplicate;
 }
 
+const DEFAULT_SSH_PASSWORD = process.env.DEFAULT_SSH_PASSWORD || 'Xiaoshihou886';
+
+function buildDeploySshInfo(body, userId) {
+  const {
+    host, ssh_port, ssh_user, ssh_password, ss_method,
+    socks5_host, socks5_port, socks5_user, socks5_pass
+  } = body;
+  return {
+    host,
+    ssh_port: parseInt(ssh_port) || 22,
+    ssh_user: ssh_user || 'root',
+    ssh_password: ssh_password || DEFAULT_SSH_PASSWORD,
+    ss_method: ss_method || 'aes-256-gcm',
+    socks5_host: socks5_host || null,
+    socks5_port: parseInt(socks5_port) || 1080,
+    socks5_user: socks5_user || null,
+    socks5_pass: socks5_pass || null,
+    triggered_by: userId
+  };
+}
+
 // 统一部署入口
 router.post('/nodes/deploy-smart', (req, res) => {
-  const { host, ssh_port, ssh_user, ssh_password, ss_method, enable_vless, enable_ss, enable_hy2,
-          socks5_host, socks5_port, socks5_user, socks5_pass } = req.body;
-  if (!host || !ssh_password) return res.redirect('/admin#nodes');
+  const { host, enable_vless, enable_ss, enable_hy2 } = req.body;
+  if (!host) return res.redirect('/admin#nodes');
   if (!isValidHost(host)) return res.redirect('/admin?msg=invalid_host#nodes');
 
   const existing = db.getAllNodes().find(n => n.ssh_host === host.trim() || n.host === host.trim());
@@ -36,13 +108,7 @@ router.post('/nodes/deploy-smart', (req, res) => {
   const hy2 = enable_hy2 === 'on';
   if (!vless && !ss && !hy2) return res.redirect('/admin#nodes');
 
-  const sshInfo = {
-    host, ssh_port: parseInt(ssh_port) || 22, ssh_user: ssh_user || 'root', ssh_password,
-    ss_method: ss_method || 'aes-256-gcm',
-    socks5_host: socks5_host || null, socks5_port: parseInt(socks5_port) || 1080,
-    socks5_user: socks5_user || null, socks5_pass: socks5_pass || null,
-    triggered_by: req.user.id
-  };
+  const sshInfo = buildDeploySshInfo(req.body, req.user.id);
 
   // 异步部署（fire-and-forget）：立即返回页面，部署在后台执行，
   // 结果通过 TG 通知和审计日志反馈，用户可在管理页面查看节点状态。
@@ -66,8 +132,8 @@ router.post('/nodes/deploy-smart', (req, res) => {
 });
 
 router.post('/nodes/deploy-dual', (req, res) => {
-  const { host, ssh_port, ssh_user, ssh_password, ss_method, socks5_host, socks5_port, socks5_user, socks5_pass } = req.body;
-  if (!host || !ssh_password) return res.redirect('/admin#nodes');
+  const { host } = req.body;
+  if (!host) return res.redirect('/admin#nodes');
   if (!isValidHost(host)) return res.redirect('/admin?msg=invalid_host#nodes');
 
   const existing = db.getAllNodes().find(n => n.ssh_host === host.trim() || n.host === host.trim());
@@ -78,20 +144,15 @@ router.post('/nodes/deploy-dual', (req, res) => {
 
   db.addAuditLog(req.user.id, 'node_deploy_dual_start', `开始双协议部署: ${host}`, req.clientIp || req.ip);
 
-  deployService.deployDualNode({
-    host, ssh_port: parseInt(ssh_port) || 22, ssh_user: ssh_user || 'root', ssh_password,
-    ss_method: ss_method || 'aes-256-gcm',
-    socks5_host: socks5_host || null, socks5_port: parseInt(socks5_port) || 1080,
-    socks5_user: socks5_user || null, socks5_pass: socks5_pass || null,
-    triggered_by: req.user.id
-  }, db).catch(err => logger.error('[双协议部署异常]', err));
+  deployService.deployDualNode(buildDeploySshInfo(req.body, req.user.id), db)
+    .catch(err => logger.error('[双协议部署异常]', err));
 
   res.redirect('/admin?msg=deploying#nodes');
 });
 
 router.post('/nodes/deploy-ss', (req, res) => {
-  const { host, ssh_port, ssh_user, ssh_password, ss_method, socks5_host, socks5_port, socks5_user, socks5_pass } = req.body;
-  if (!host || !ssh_password) return res.redirect('/admin#nodes');
+  const { host } = req.body;
+  if (!host) return res.redirect('/admin#nodes');
   if (!isValidHost(host)) return res.redirect('/admin?msg=invalid_host#nodes');
 
   const existing = db.getAllNodes().find(n => n.ssh_host === host.trim() || n.host === host.trim());
@@ -102,20 +163,15 @@ router.post('/nodes/deploy-ss', (req, res) => {
 
   db.addAuditLog(req.user.id, 'node_deploy_ss_start', `开始SS部署: ${host}`, req.clientIp || req.ip);
 
-  deployService.deploySsNode({
-    host, ssh_port: parseInt(ssh_port) || 22, ssh_user: ssh_user || 'root', ssh_password,
-    ss_method: ss_method || 'aes-256-gcm',
-    socks5_host: socks5_host || null, socks5_port: parseInt(socks5_port) || 1080,
-    socks5_user: socks5_user || null, socks5_pass: socks5_pass || null,
-    triggered_by: req.user.id
-  }, db).catch(err => logger.error('[SS部署异常]', err));
+  deployService.deploySsNode(buildDeploySshInfo(req.body, req.user.id), db)
+    .catch(err => logger.error('[SS部署异常]', err));
 
   res.redirect('/admin?msg=deploying#nodes');
 });
 
 router.post('/nodes/deploy', (req, res) => {
-  const { host, ssh_port, ssh_user, ssh_password, socks5_host, socks5_port, socks5_user, socks5_pass } = req.body;
-  if (!host || !ssh_password) return res.redirect('/admin#nodes');
+  const { host, socks5_host } = req.body;
+  if (!host) return res.redirect('/admin#nodes');
   if (!isValidHost(host)) return res.redirect('/admin?msg=invalid_host#nodes');
 
   const existing = db.getAllNodes().find(n => n.ssh_host === host.trim() || n.host === host.trim());
@@ -126,21 +182,51 @@ router.post('/nodes/deploy', (req, res) => {
 
   db.addAuditLog(req.user.id, 'node_deploy_start', `开始部署: ${host}${socks5_host ? ' (socks5→' + socks5_host + ')' : ''}`, req.clientIp || req.ip);
 
-  deployService.deployNode({
-    host, ssh_port: parseInt(ssh_port) || 22, ssh_user: ssh_user || 'root', ssh_password,
-    socks5_host: socks5_host || null, socks5_port: parseInt(socks5_port) || 1080,
-    socks5_user: socks5_user || null, socks5_pass: socks5_pass || null,
-    triggered_by: req.user.id
-  }, db).catch(err => logger.error('[部署异常]', err));
+  deployService.deployNode(buildDeploySshInfo(req.body, req.user.id), db)
+    .catch(err => logger.error('[部署异常]', err));
 
   res.redirect('/admin?msg=deploying#nodes');
 });
 
+router.get('/nodes/online-status', (_req, res) => {
+  const { allNodes, onlineAgents, nodeOnlineCount, totalOnlineUsers } = buildNodesOnlineSnapshot();
+  const nodes = {};
+  let deadCount = 0;
+  for (const n of allNodes) {
+    const id = Number(n.id);
+    if (isDeadUnknownNode(n)) deadCount++;
+    nodes[id] = {
+      online: nodeOnlineCount.get(id) || 0,
+      isActive: !!n.is_active,
+      remark: n.remark || '',
+      agentOnline: onlineAgents.has(n.id),
+      lastCheck: n.last_check_display || '-',
+    };
+  }
+  res.json({ ok: true, totalOnline: totalOnlineUsers, totalNodes: allNodes.length, deadCount, nodes });
+});
+
+router.get('/nodes/cleanup-dead/status', (_req, res) => {
+  res.json({ ok: true, status: nodeCleanup.getStatus() });
+});
+
+router.post('/nodes/cleanup-dead', (req, res) => {
+  const result = nodeCleanup.startCleanup({
+    userId: req.user?.id || null,
+    clientIp: req.clientIp || req.ip || '',
+  });
+  res.json(result);
+});
+
 router.post('/nodes/:id/delete', (req, res) => {
   const id = parseIntId(req.params.id);
-  if (!id) return res.status(400).json({ error: '参数错误' });
+  if (!id) return res.status(400).json({ ok: false, error: '参数错误' });
   const node = db.getNodeById(id);
-  if (!node) return res.redirect('/admin#nodes');
+  if (!node) {
+    return wantsJson(req)
+      ? res.status(404).json({ ok: false, error: '节点不存在' })
+      : res.redirect('/admin#nodes');
+  }
 
   const sshHost = node.ssh_host || node.host;
   const remainingPeers = db.getAllNodes().filter(n => n.id !== node.id && (n.ssh_host || n.host) === sshHost);
@@ -195,54 +281,111 @@ router.post('/nodes/:id/delete', (req, res) => {
     })();
   }
 
+  if (wantsJson(req)) {
+    return res.json({ ok: true, id: node.id, name: node.name });
+  }
   res.redirect('/admin#nodes');
 });
+
+function sendUpdateError(req, res, status, errorMsg, redirectUrl) {
+  if (wantsJson(req) || !redirectUrl) {
+    return res.status(status).json({ ok: false, error: errorMsg });
+  }
+  return res.redirect(redirectUrl);
+}
 
 function updateNodeBasicInfo(req, res) {
   const { host, name } = req.body;
   const id = parseIntId(req.params.id);
-  if (!id) return res.status(400).json({ error: '参数错误' });
+  if (!id) return sendUpdateError(req, res, 400, '参数错误');
 
   const trimmedHost = String(host || '').trim();
   const trimmedName = String(name || '').trim();
-  if (!trimmedHost || !isValidHost(trimmedHost)) return res.status(400).json({ error: 'host 格式非法' });
-  if (!trimmedName) return res.status(400).json({ error: '节点名称不能为空' });
+  if (!trimmedHost || !isValidHost(trimmedHost)) {
+    return sendUpdateError(req, res, 400, '连接地址格式非法（需为有效域名或 IP）');
+  }
+  if (!trimmedName) {
+    return sendUpdateError(req, res, 400, '节点名称不能为空');
+  }
   const duplicate = findDuplicateNodeName(trimmedName, id);
   if (duplicate) {
     db.addAuditLog(req.user.id, 'node_update_name_dup', `重复节点名称: ${trimmedName} (节点#${duplicate.id})`, req.clientIp || req.ip);
-    return res.redirect('/admin?msg=dup_name#nodes');
+    return sendUpdateError(req, res, 400, '节点名称已存在', '/admin?msg=dup_name#nodes');
   }
 
   const node = db.getNodeById(id);
-  if (node) {
-    const oldHost = node.host;
-    const oldSshHost = node.ssh_host;
-    const oldName = node.name;
-    db.updateNode(node.id, { name: trimmedName, host: trimmedHost, ssh_host: trimmedHost });
-    const rate = parseFloat(req.body.traffic_rate);
-    if (!isNaN(rate) && rate >= 0) db.updateNode(node.id, { traffic_rate: rate });
-    // 反代型(手动)节点:跳过证书验证开关与 SNI 伪装域名
-    if (node.is_manual) {
-      const manualUpdates = { allow_insecure: req.body.allow_insecure ? 1 : 0 };
-      if (req.body.sni !== undefined) manualUpdates.sni = String(req.body.sni || '').trim();
-      db.updateNode(node.id, manualUpdates);
-    }
-    db.addAuditLog(req.user.id, 'node_update_basic', `节点更新: ${oldName}(${oldHost}) → ${trimmedName}(${trimmedHost})`, req.clientIp || req.ip);
+  if (!node) {
+    return sendUpdateError(req, res, 404, '节点不存在');
+  }
 
-    // 同步同机 peer 节点的 ssh_host（如双协议 VLESS+SS 部署在同一台机器，手动添加节点不参与）
-    if (!node.is_manual) {
-      const allNodes = db.getAllNodes();
-      const peerNodes = allNodes.filter(n => n.id !== node.id && !n.is_manual && (n.ssh_host === oldSshHost || n.ssh_host === oldHost));
-      for (const peer of peerNodes) {
-        const updates = { ssh_host: trimmedHost };
-        // 非 IPv6 节点的 host 也一并更新
-        if (peer.ip_version !== 6 && peer.host === oldHost) {
-          updates.host = trimmedHost;
-        }
-        db.updateNode(peer.id, updates);
-        db.addAuditLog(req.user.id, 'node_update_basic', `同机节点同步: ${peer.name} ssh_host → ${trimmedHost}`, req.clientIp || req.ip);
-      }
+  const oldHost = node.host;
+  const oldSshHost = node.ssh_host;
+  const oldName = node.name;
+  const hasExplicitSshHost = req.body.ssh_host !== undefined;
+  const rawSshHost = String(req.body.ssh_host || '').trim();
+  if (!node.is_manual && hasExplicitSshHost && rawSshHost && !isValidHost(rawSshHost)) {
+    return sendUpdateError(req, res, 400, 'SSH 管理地址格式非法');
+  }
+
+  const baseUpdates = { name: trimmedName, host: trimmedHost };
+  let nextSshHost = oldSshHost;
+  if (!node.is_manual) {
+    if (hasExplicitSshHost) {
+      nextSshHost = rawSshHost || oldSshHost || trimmedHost;
+      baseUpdates.ssh_host = nextSshHost;
+    } else if (!oldSshHost || oldSshHost === oldHost) {
+      // 兼容旧请求（未传 ssh_host 时仅当原 ssh_host 与 host 一致才跟随更新）
+      nextSshHost = trimmedHost;
+      baseUpdates.ssh_host = nextSshHost;
     }
+  }
+  db.updateNode(node.id, baseUpdates);
+
+  const rate = parseFloat(req.body.traffic_rate);
+  if (!isNaN(rate) && rate >= 0) db.updateNode(node.id, { traffic_rate: rate });
+  // 反代型(手动)节点:跳过证书验证开关与 SNI 伪装域名
+  if (node.is_manual) {
+    const manualUpdates = { allow_insecure: req.body.allow_insecure ? 1 : 0 };
+    if (req.body.sni !== undefined) manualUpdates.sni = String(req.body.sni || '').trim();
+    db.updateNode(node.id, manualUpdates);
+  }
+  db.addAuditLog(req.user.id, 'node_update_basic', `节点更新: ${oldName}(${oldHost}) → ${trimmedName}(${trimmedHost})`, req.clientIp || req.ip);
+
+  // 同步同机 peer 节点的 ssh_host（仅当非手动节点且 ssh_host 发生变化时同步）
+  if (!node.is_manual && nextSshHost && nextSshHost !== oldSshHost) {
+    const allNodes = db.getAllNodes();
+    const peerNodes = allNodes.filter(n => n.id !== node.id && !n.is_manual && (n.ssh_host === oldSshHost || n.ssh_host === oldHost));
+    for (const peer of peerNodes) {
+      const updates = { ssh_host: nextSshHost };
+      // 非 IPv6 节点的 host 若原本与旧 host 一致则一并更新
+      if (peer.ip_version !== 6 && peer.host === oldHost) {
+        updates.host = trimmedHost;
+      }
+      db.updateNode(peer.id, updates);
+      db.addAuditLog(req.user.id, 'node_update_basic', `同机节点同步: ${peer.name} ssh_host → ${nextSshHost}`, req.clientIp || req.ip);
+    }
+  }
+
+  const updatedNode = db.getNodeById(id);
+  if (updatedNode && updatedNode.is_active && typeof emitSyncNode === 'function') {
+    emitSyncNode(updatedNode);
+  }
+
+  if (wantsJson(req)) {
+    return res.json({
+      ok: true,
+      node: updatedNode ? {
+        id: updatedNode.id,
+        name: updatedNode.name,
+        host: updatedNode.host,
+        ssh_host: updatedNode.ssh_host || '',
+        traffic_rate: updatedNode.traffic_rate ?? 1,
+        traffic_cap: updatedNode.traffic_cap || 0,
+        is_manual: updatedNode.is_manual ? 1 : 0,
+        sni: updatedNode.sni || '',
+        allow_insecure: updatedNode.allow_insecure ? 1 : 0,
+      } : null,
+    });
   }
   res.redirect('/admin#nodes');
 }
@@ -260,6 +403,7 @@ router.get('/nodes/:id/info', (req, res) => {
     traffic_cap: node.traffic_cap || 0,
     traffic_rate: node.traffic_rate ?? 1,
     node_id: node.id,
+    ssh_host: node.ssh_host || node.host || '',
     is_manual: node.is_manual ? 1 : 0,
     agent_token: node.agent_token || '',
     sni: node.sni || '',
@@ -404,4 +548,5 @@ router.post('/nodes/manual', (req, res) => {
   res.json({ ok: true, id: nodeId });
 });
 
+router.buildNodesOnlineSnapshot = buildNodesOnlineSnapshot;
 module.exports = router;

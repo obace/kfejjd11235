@@ -1,7 +1,7 @@
 const express = require('express');
 const db = require('../../services/database');
 const { emitSyncAll } = require('../../services/configEvents');
-const { dateKeyInTimeZone, dateKeyDaysAgo, formatDateTimeInTimeZone } = require('../../utils/time');
+const { dateKeyInTimeZone, dateKeyDaysAgo, formatDateTimeInTimeZone, parseDateInput } = require('../../utils/time');
 const { parseIntId } = require('../../utils/validators');
 const { asyncHandler } = require('../../utils/asyncHandler');
 
@@ -66,8 +66,14 @@ router.post('/users/:id/reset-token', (req, res) => {
   const user = db.getUserById(id);
   if (!user) return res.status(404).json({ ok: false, error: '用户不存在' });
   db.resetSubToken(user.id);
-  db.addAuditLog(req.user.id, 'token_reset', `重置订阅: ${user.username}`, req.clientIp || req.ip);
-  if (wantsJson(req)) return res.json({ ok: true, message: '订阅令牌已重置' });
+  const rotateUuid = req.body?.rotateUuid === true || req.body?.rotateUuid === '1' || req.query?.rotateUuid === '1';
+  let rotatedCount = 0;
+  if (rotateUuid && typeof db.rotateUserAllNodeUuids === 'function') {
+    rotatedCount = db.rotateUserAllNodeUuids(user.id) || 0;
+    emitSyncAll();
+  }
+  db.addAuditLog(req.user.id, 'token_reset', `重置订阅${rotateUuid ? '+UUID(' + rotatedCount + ')' : ''}: ${user.username}`, req.clientIp || req.ip);
+  if (wantsJson(req)) return res.json({ ok: true, message: rotateUuid ? '订阅链接与节点 UUID 已重置' : '订阅令牌已重置', rotatedCount });
   res.redirect('/admin#users');
 });
 
@@ -126,16 +132,34 @@ router.post('/default-user-group', (req, res) => {
   res.json({ ok: true, level });
 });
 
+function sanitizeAdminUserRow(u) {
+  if (!u || typeof u !== 'object') return u;
+  const copy = { ...u };
+  delete copy.password_hash;
+  delete copy.sub_token;
+  delete copy.tg_bind_token;
+  const expDate = copy.expires_at ? parseDateInput(copy.expires_at) : null;
+  const isExpired = !!(expDate && !Number.isNaN(expDate.getTime()) && expDate.getTime() < Date.now());
+  return {
+    ...copy,
+    last_login_display: copy.last_login ? formatDateTimeInTimeZone(copy.last_login, 'Asia/Shanghai') : '-',
+    expires_at_display: copy.expires_at ? formatDateTimeInTimeZone(copy.expires_at, 'Asia/Shanghai').slice(0, 10) : '永久',
+    is_expired: isExpired,
+  };
+}
+
 router.get('/users', (req, res) => {
-  const page = parseInt(req.query.page) || 1;
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
   const search = (req.query.search || '').trim();
+  const status = String(req.query.status || '').trim();
   const ALLOWED_SORT = ['id', 'total_traffic', 'username', 'last_login', 'trust_level', 'expires_at'];
   const sortBy = ALLOWED_SORT.includes(req.query.sortBy) ? req.query.sortBy : 'total_traffic';
   const sortDir = req.query.sortDir === 'ASC' ? 'ASC' : 'DESC';
   const limit = 20;
   const offset = (page - 1) * limit;
-  const data = db.getAllUsersPaged(limit, offset, search, sortBy, sortDir);
-  res.json({ ...data, page });
+  const data = db.getAllUsersPaged(limit, offset, search, sortBy, sortDir, status);
+  const rows = Array.isArray(data?.rows) ? data.rows.map(sanitizeAdminUserRow) : [];
+  res.json({ ...data, rows, page });
 });
 
 // Sprint 6: 设置用户到期时间

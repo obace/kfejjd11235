@@ -26,7 +26,8 @@ function switchTab(name) {
   const sel = document.getElementById('tab-select');
   if (sel) sel.value = name;
   location.hash = name;
-  if (name === 'aws') callIfFn('loadAwsConfig');
+  if (name === 'nodes') callIfFn('refreshAdminNodesOnlineStatus');
+  if (name === 'aws') { callIfFn('loadAwsConfig'); callIfFn('loadAllInstances', false); }
   if (name === 'logs') callIfFn('loadLogs', 1);
   if (name === 'abuse') {
     if (typeof window.switchSecurityView === 'function') callIfFn('switchSecurityView', 'substats');
@@ -63,7 +64,7 @@ function switchTab(name) {
 (function () {
   const _msg = new URLSearchParams(location.search).get('msg');
   if (_msg) {
-    const m = { deploying: '🚀 部署中，请稍后刷新查看', added: '✅ 节点已添加', dup: '⚠️ IP 已存在', dup_name: '⚠️ 节点名称已存在' };
+    const m = { deploying: '🚀 部署中，请稍后刷新查看', added: '✅ 节点已添加', dup: '⚠️ IP 已存在', dup_name: '⚠️ 节点名称已存在', invalid_host: '⚠️ 服务器 IP 或域名格式非法' };
     if (m[_msg]) showToast(m[_msg]);
     history.replaceState(null, '', location.pathname + location.hash);
   }

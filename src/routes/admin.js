@@ -2,8 +2,7 @@ const express = require('express');
 const db = require('../services/database');
 const { formatBytes } = require('../utils/formatBytes');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
-const agentWs = require('../services/agent-ws');
-const { buildOnlineAgentSet } = require('../utils/agentMap');
+const { buildNodesOnlineSnapshot } = require('./admin/adminNodes');
 const { USER_GROUPS } = require('../utils/userGroup');
 
 const router = express.Router();
@@ -14,23 +13,14 @@ router.get('/', (req, res) => {
   ['tg_on_node_down','tg_on_node_blocked','tg_on_rotate','tg_on_abuse','tg_on_traffic','tg_on_register','tg_on_deploy'].forEach(k => {
     tgEvents[k] = db.getSetting(k) === 'true';
   });
-  const allNodes = db.getAllNodes();
-  const onlineAgents = buildOnlineAgentSet(agentWs.getConnectedAgents(), allNodes);
-  // 每节点在线人数 Map: nodeId → count
-  const { getOnlineCache } = require('../services/health');
-  const onlineCache = getOnlineCache();
-  const nodeOnlineCount = new Map();
-  if (onlineCache.full && onlineCache.full.nodes) {
-    for (const n of onlineCache.full.nodes) {
-      nodeOnlineCount.set(n.nodeId, n.count || 0);
-    }
-  }
+  const { allNodes, onlineAgents, nodeOnlineCount, totalOnlineUsers } = buildNodesOnlineSnapshot();
 
   res.render('admin', {
     users: [],
     nodes: allNodes,
     onlineAgents,
     nodeOnlineCount,
+    totalOnlineUsers,
     logs: { rows: [], total: 0 },
     globalTraffic: db.getGlobalTraffic(),
     todayTraffic: db.getTodayTraffic(),

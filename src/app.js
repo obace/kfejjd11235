@@ -112,7 +112,7 @@ app.use(session({
     secure: process.env.NODE_ENV === 'production',
     httpOnly: true,
     sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000 // 7 天
+    maxAge: 30 * 24 * 60 * 60 * 1000 // 30 天
   }
 }));
 
@@ -297,6 +297,7 @@ function cleanAuditLogs() {
   try {
     const d = getDb();
     const r1 = d.prepare("DELETE FROM audit_log WHERE created_at < datetime('now', '-90 days')").run();
+    const r1Noisy = d.prepare("DELETE FROM audit_log WHERE action = 'abuse_alert' AND created_at < datetime('now', '-7 days')").run();
     // sub_access_log 表可能不存在
     let r2 = { changes: 0 };
     try {
@@ -336,7 +337,7 @@ function cleanAuditLogs() {
       logger.debug({ err }, '跳过清理 invite_codes');
     }
     logger.info({
-      audit_log: r1.changes,
+      audit_log: r1.changes + (r1Noisy.changes || 0),
       sub_access_log: r2.changes,
       sub_access_event: r3.changes,
       user_multi_node_observe_event: r4.changes,

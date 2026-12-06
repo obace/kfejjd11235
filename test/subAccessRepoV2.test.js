@@ -210,3 +210,78 @@ test('sub access repo counts distinct UAs case-insensitively and clears recent w
   assert.equal(recentEventCount, 0);
   assert.equal(oldLogCount, 1);
 });
+
+test('subAccessRepo splits valid vs invalid_token overview, supports search, and aligns onlyHigh filter with buildRiskLevel', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'vless-sub-sec-v2-'));
+  const dbPath = path.join(dir, 'panel.db');
+  const db = new Database(dbPath);
+
+  t.after(async () => {
+    try { db.close(); } catch (_) {}
+    await fsp.rm(dir, { recursive: true, force: true });
+  });
+
+  db.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL);
+    CREATE TABLE sub_access_event (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      token_prefix TEXT DEFAULT '',
+      route TEXT DEFAULT 'sub',
+      result TEXT NOT NULL DEFAULT 'allow',
+      reason TEXT DEFAULT 'ok',
+      ip TEXT DEFAULT '',
+      ua TEXT DEFAULT '',
+      client_type TEXT DEFAULT '',
+      http_status INTEGER DEFAULT 200,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+  `);
+  db.prepare(`INSERT INTO users (id, username) VALUES (1, 'alice'), (2, 'bob_mid')`).run();
+  subAccessRepo.init({ getDb: () => db });
+
+  // 有效用户 1: 8 个不同 UA -> 应判定为 high
+  for (let i = 1; i <= 8; i++) {
+    subAccessRepo.logSubAccessEvent({
+      userId: 1, tokenPrefix: 'tok1', route: 'sub', result: 'allow', reason: 'ok',
+      ip: '1.1.1.1', ua: 'Client-' + i, httpStatus: 200,
+    });
+  }
+  // 有效用户 2: 8 个不同 IP, 1 个 UA, 无拒绝 -> 应判定为 mid，不能被 onlyHigh 误筛进来
+  for (let i = 1; i <= 8; i++) {
+    subAccessRepo.logSubAccessEvent({
+      userId: 2, tokenPrefix: 'tok2', route: 'sub', result: 'allow', reason: 'ok',
+      ip: '2.2.2.' + i, ua: 'Clash', httpStatus: 200,
+    });
+  }
+  // 匿名失效 token 拦截 3 次
+  for (let i = 0; i < 3; i++) {
+    subAccessRepo.logSubAccessEvent({
+      userId: null, tokenPrefix: 'dead1234', route: 'sub', result: 'deny', reason: 'invalid_token',
+      ip: '9.9.9.9', ua: 'Clash', httpStatus: 403,
+    });
+  }
+
+  const ov = subAccessRepo.getSubEventOverview(24);
+  assert.equal(ov.total_requests, 19);
+  assert.equal(ov.valid_total_requests, 16);
+  assert.equal(ov.valid_allow_rate, 100);
+  assert.equal(ov.anon_deny_requests, 3);
+  assert.equal(ov.invalid_token_requests, 3);
+  assert.equal(ov.top_invalid_tokens.length, 1);
+  assert.equal(ov.top_invalid_tokens[0].token_prefix, 'dead1234');
+  assert.equal(ov.top_invalid_tokens[0].count, 3);
+
+  const highOnly = subAccessRepo.getSubAccessStatsV2(24, 20, 0, true, 'request', '');
+  assert.equal(highOnly.total, 1);
+  assert.equal(highOnly.data[0].user_id, 1);
+  assert.equal(highOnly.data[0].risk_level, 'high');
+
+  const searchByName = subAccessRepo.getSubAccessStatsV2(24, 20, 0, false, 'request', 'bob_');
+  assert.equal(searchByName.total, 1);
+  assert.equal(searchByName.data[0].user_id, 2);
+
+  const searchById = subAccessRepo.getSubAccessStatsV2(24, 20, 0, false, 'request', '1');
+  assert.equal(searchById.total, 1);
+  assert.equal(searchById.data[0].user_id, 1);
+});

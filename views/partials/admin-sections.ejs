@@ -8,10 +8,24 @@
   }
 </script>
 <div class="tab-panel" data-tab="users">
-  <!-- 用户总数 + 搜索 -->
-  <div class="flex items-center justify-between mb-3">
-    <span class="text-gray-500 text-xs">共 <span class="text-white font-medium" id="users-total-count">-</span> 个用户</span>
-    <input type="text" id="user-search" placeholder="搜索用户名..." class="bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs w-40">
+  <!-- 用户总数 + 状态筛选 + 搜索 -->
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div class="flex items-center gap-2 text-gray-500 text-xs">
+      <span>共 <span class="text-white font-medium" id="users-total-count">-</span> 个用户</span>
+      <span class="text-cyan-400" id="users-filter-hint"></span>
+    </div>
+    <div class="flex items-center gap-2">
+      <select id="user-status-filter" class="bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+        <option value="">全部状态</option>
+        <option value="normal">正常</option>
+        <option value="frozen">已冻结</option>
+        <option value="blocked">已封禁</option>
+        <option value="expired">已到期</option>
+        <option value="exhausted">流量用尽</option>
+        <option value="admin">管理员</option>
+      </select>
+      <input type="text" id="user-search" placeholder="搜索用户名/ID/邮箱…" class="bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs w-48">
+    </div>
   </div>
 
   <!-- 移动端卡片容器 -->
@@ -29,7 +43,7 @@
             <th class="py-3 px-4 cursor-pointer hover:text-rose-400 transition select-none js-user-sort" data-sort-col="trust_level">用户组 <span id="sort-icon-trust_level" class="text-xs"></span></th>
             <th class="py-3 px-4 cursor-pointer hover:text-rose-400 transition select-none js-user-sort" data-sort-col="total_traffic">已用/剩余 <span id="sort-icon-total_traffic" class="text-xs">▼</span></th>
             <th class="py-3 px-4 cursor-pointer hover:text-rose-400 transition select-none js-user-sort" data-sort-col="expires_at">到期 <span id="sort-icon-expires_at" class="text-xs"></span></th>
-            <th class="py-3 px-4 cursor-pointer hover:text-rose-400 transition select-none js-user-sort" data-sort-col="last_login">最后活跃 <span id="sort-icon-last_login" class="text-xs"></span></th>
+            <th class="py-3 px-4 cursor-pointer hover:text-rose-400 transition select-none js-user-sort" data-sort-col="last_login">最后登录(北京) <span id="sort-icon-last_login" class="text-xs"></span></th>
             <th class="py-3 px-4">状态</th>
             <th class="py-3 px-4">操作</th>
           </tr>
@@ -111,16 +125,52 @@
       return (b / Math.pow(1024, i)).toFixed(i > 0 ? 2 : 0) + ' ' + u[i];
     }
 
+    function _renderUserActions(u, safeUserId, safeUsername, blockBtnClass, blockBtnText, freezeBtnClass, freezeBtnText) {
+      return `<button type="button" class="text-xs ${blockBtnClass} hover:underline js-toggle-block" data-user-id="${safeUserId}" data-username="${safeUsername}" data-blocked="${u.is_blocked ? 1 : 0}">${blockBtnText}</button>
+        ${(!u.is_blocked || u.is_frozen) ? `<button type="button" class="text-xs ${freezeBtnClass} hover:underline js-toggle-freeze" data-user-id="${safeUserId}" data-username="${safeUsername}" data-frozen="${u.is_frozen ? 1 : 0}">${freezeBtnText}</button>` : ''}
+        <button type="button" class="text-xs text-amber-400 hover:underline js-reset-token-btn" data-user-id="${safeUserId}" data-username="${safeUsername}">重置</button>
+        ${u.is_admin ? '' : `<button type="button" class="text-xs text-gray-500 hover:text-red-400 hover:underline js-delete-user" data-user-id="${safeUserId}" data-username="${safeUsername}">删除</button>`}`;
+    }
+
+    async function _postUserAction(url, bodyObj, fallbackErr) {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': csrfToken
+          },
+          body: JSON.stringify(bodyObj || {})
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          showToast('❌ ' + (data.error || fallbackErr || '操作失败'));
+          return null;
+        }
+        return data;
+      } catch (_) {
+        showToast('❌ 网络异常，请稍后重试');
+        return null;
+      }
+    }
+
     window.loadUsers = async function(page = 1) {
       _currentPage = page;
-      const search = (document.getElementById('user-search').value || '').trim();
-      const params = new URLSearchParams({ page, search, sortBy: _userSortBy, sortDir: _userSortDir });
+      window._usersCurrentPage = page;
+      const search = (document.getElementById('user-search')?.value || '').trim();
+      const status = (document.getElementById('user-status-filter')?.value || '').trim();
+      const params = new URLSearchParams({ page, search, status, sortBy: _userSortBy, sortDir: _userSortDir });
       const resp = await fetch('/admin/api/users?' + params);
       const data = await resp.json();
       const tbody = document.getElementById('users-tbody');
       const cards = document.getElementById('users-cards');
       const total = data.total;
       document.getElementById('users-total-count').textContent = total;
+      const filterHint = document.getElementById('users-filter-hint');
+      if (filterHint) {
+        filterHint.textContent = (search || status) ? `（已按条件筛选，共匹配 ${total} 人）` : '';
+      }
 
       if (!data.rows || data.rows.length === 0) {
         tbody.innerHTML = '<tr><td colspan="8" class="py-8 text-center text-gray-500">无匹配用户</td></tr>';
@@ -137,27 +187,36 @@
       _userExpiryById.clear();
       const rowsHtml = data.rows.map(u => {
         _userNameById.set(u.id, String(u.username || ''));
-        _userExpiryById.set(u.id, String(u.expires_at || ''));
+        const editExpiryVal = (u.expires_at_display && u.expires_at_display !== '永久')
+          ? String(u.expires_at_display)
+          : String(u.expires_at || '').slice(0, 10);
+        _userExpiryById.set(u.id, editExpiryVal);
         const safeUsername = _escHtml(u.username || '');
         const safeAvatar = _safeAvatarUrl(u.avatar_url);
-        const safeLastLogin = _escHtml(u.last_login || '-');
+        const safeLastLogin = _escHtml(u.last_login_display || u.last_login || '-');
         const safeUserId = Number(u.id) || 0;
         const statusClass = u.is_blocked ? 'bg-red-500/20 text-red-300' : u.is_frozen ? 'bg-blue-500/20 text-blue-300' : 'bg-emerald-500/20 text-emerald-300';
         const statusText = u.is_blocked ? '已封禁' : u.is_frozen ? '已冻结' : '正常';
         const blockBtnClass = u.is_blocked ? 'text-emerald-400' : 'text-red-400';
         const blockBtnText = u.is_blocked ? '解封' : '封禁';
+        const freezeBtnClass = u.is_frozen ? 'text-cyan-400' : 'text-sky-400';
+        const freezeBtnText = u.is_frozen ? '解冻' : '冻结';
         const limitText = u.traffic_limit < 0 ? '∞' : _fmtBytes(u.traffic_limit);
         const billed = Math.max(0, (u.total_traffic || 0) - (u.free_bytes || 0));
         const remaining = u.traffic_limit < 0 ? -1 : Math.max(0, u.traffic_limit - billed);
         const remText = remaining < 0 ? '∞' : _fmtBytes(remaining);
         const remClass = (remaining === 0 && u.traffic_limit >= 0) ? 'text-red-400 font-medium' : 'text-cyan-400';
-        const expiryText = u.expires_at ? u.expires_at.slice(0,10) : '永久';
-        const expiryClass = u.expires_at && new Date(u.expires_at) < new Date() ? 'text-red-400' : 'text-gray-400';
-        return { u, safeUsername, safeAvatar, safeLastLogin, safeUserId, statusClass, statusText, blockBtnClass, blockBtnText, limitText, remText, remClass, expiryText, expiryClass };
+        const expiryText = _escHtml(u.expires_at_display || (u.expires_at ? u.expires_at.slice(0, 10) : '永久'));
+        const isExpired = typeof u.is_expired === 'boolean'
+          ? u.is_expired
+          : !!(u.expires_at && new Date(u.expires_at) < new Date());
+        const expiryClass = isExpired ? 'text-red-400' : 'text-gray-400';
+        const actionsHtml = _renderUserActions(u, safeUserId, safeUsername, blockBtnClass, blockBtnText, freezeBtnClass, freezeBtnText);
+        return { u, safeUsername, safeAvatar, safeLastLogin, safeUserId, statusClass, statusText, limitText, remText, remClass, expiryText, expiryClass, actionsHtml };
       });
 
       // 桌面端表格
-      tbody.innerHTML = rowsHtml.map(({u, safeUsername, safeAvatar, safeLastLogin, safeUserId, statusClass, statusText, blockBtnClass, blockBtnText, limitText, remText, remClass, expiryText, expiryClass}) => {
+      tbody.innerHTML = rowsHtml.map(({u, safeUsername, safeAvatar, safeLastLogin, safeUserId, statusClass, statusText, limitText, remText, remClass, expiryText, expiryClass, actionsHtml}) => {
         return `<tr class="border-b border-white/5 hover:bg-white/[0.02]">
           <td class="py-3 px-4 flex items-center gap-2">
             <img src="${safeAvatar}" class="w-6 h-6 rounded-full ring-1 ring-white/10 bg-gray-800 js-avatar-fallback">
@@ -167,22 +226,17 @@
           <td class="py-3 px-4 text-xs text-gray-500">${safeUserId}</td>
           <td class="py-3 px-4 text-xs"><span class="cursor-pointer hover:underline js-set-group" data-user-id="${safeUserId}" data-current-level="${u.trust_level||0}">${_groupHtml(u.trust_level)}</span></td>
           <td class="py-3 px-4 text-xs text-gray-400">
-            ${_fmtBytes(u.total_traffic || 0)} / <span class="cursor-pointer ${remClass} hover:underline js-set-traffic-limit" data-user-id="${safeUserId}" data-current-limit="${u.traffic_limit || 0}" title="总限额: ${limitText} (点击修改)">${remText}</span>
+            ${_fmtBytes(u.total_traffic || 0)} / <span class="cursor-pointer ${remClass} hover:underline js-set-traffic-limit" data-user-id="${safeUserId}" data-current-limit="${u.traffic_limit ?? 0}" title="总限额: ${limitText} (点击修改)">${remText}</span>
           </td>
           <td class="py-3 px-4 text-xs"><span class="cursor-pointer ${expiryClass} hover:underline js-set-expiry" data-user-id="${safeUserId}">${expiryText}</span></td>
           <td class="py-3 px-4 text-xs text-gray-500">${safeLastLogin}</td>
           <td class="py-3 px-4"><span class="text-[10px] px-2 py-0.5 rounded-full ${statusClass}">${statusText}</span></td>
-          <td class="py-3 px-4 space-x-2">
-            <form method="POST" action="/admin/api/users/${safeUserId}/toggle-block" class="inline"><input type="hidden" name="_csrf" value="${csrfToken}"><button class="text-xs ${blockBtnClass} hover:underline">${blockBtnText}</button></form>
-            ${u.is_frozen ? `<form method="POST" action="/admin/api/users/${safeUserId}/toggle-freeze" class="inline"><input type="hidden" name="_csrf" value="${csrfToken}"><button class="text-xs text-cyan-400 hover:underline">解冻</button></form>` : ''}
-            <form method="POST" action="/admin/api/users/${safeUserId}/reset-token" class="inline"><input type="hidden" name="_csrf" value="${csrfToken}"><button type="button" class="text-xs text-amber-400 hover:underline js-reset-token-btn">重置</button></form>
-            ${u.is_admin ? '' : `<button class="text-xs text-gray-500 hover:text-red-400 hover:underline js-delete-user" data-user-id="${safeUserId}" data-username="${safeUsername}">删除</button>`}
-          </td>
+          <td class="py-3 px-4 space-x-2">${actionsHtml}</td>
         </tr>`;
       }).join('');
 
       // 移动端卡片
-      cards.innerHTML = rowsHtml.map(({u, safeUsername, safeAvatar, safeLastLogin, safeUserId, statusClass, statusText, blockBtnClass, blockBtnText, limitText, remText, remClass, expiryText, expiryClass}) => {
+      cards.innerHTML = rowsHtml.map(({u, safeUsername, safeAvatar, safeLastLogin, safeUserId, statusClass, statusText, limitText, remText, remClass, expiryText, expiryClass, actionsHtml}) => {
         return `<div class="glass rounded-2xl p-4 space-y-2">
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
@@ -195,16 +249,11 @@
           <div class="grid grid-cols-2 gap-1.5 text-xs">
             <div><span class="text-gray-500">ID</span><span class="block text-gray-400 mt-0.5">${safeUserId}</span></div>
             <div><span class="text-gray-500">用户组</span><span class="block mt-0.5 cursor-pointer js-set-group" data-user-id="${safeUserId}" data-current-level="${u.trust_level||0}">${_groupHtml(u.trust_level)}</span></div>
-            <div><span class="text-gray-500">已用/剩余</span><span class="block text-gray-400 mt-0.5">${_fmtBytes(u.total_traffic || 0)} / <span class="cursor-pointer ${remClass} js-set-traffic-limit" data-user-id="${safeUserId}" data-current-limit="${u.traffic_limit || 0}" title="总限额: ${limitText} (点击修改)">${remText}</span></span></div>
+            <div><span class="text-gray-500">已用/剩余</span><span class="block text-gray-400 mt-0.5">${_fmtBytes(u.total_traffic || 0)} / <span class="cursor-pointer ${remClass} js-set-traffic-limit" data-user-id="${safeUserId}" data-current-limit="${u.traffic_limit ?? 0}" title="总限额: ${limitText} (点击修改)">${remText}</span></span></div>
             <div><span class="text-gray-500">到期</span><span class="block mt-0.5 cursor-pointer ${expiryClass} js-set-expiry" data-user-id="${safeUserId}">${expiryText}</span></div>
-            <div class="col-span-2"><span class="text-gray-500">最后活跃</span><span class="text-gray-500 ml-2">${safeLastLogin}</span></div>
+            <div class="col-span-2"><span class="text-gray-500">最后登录(北京)</span><span class="text-gray-500 ml-2">${safeLastLogin}</span></div>
           </div>
-          <div class="flex gap-3 pt-1.5 border-t border-white/5">
-            <form method="POST" action="/admin/api/users/${safeUserId}/toggle-block" class="inline"><input type="hidden" name="_csrf" value="${csrfToken}"><button class="text-xs ${blockBtnClass} hover:underline">${blockBtnText}</button></form>
-            ${u.is_frozen ? `<form method="POST" action="/admin/api/users/${safeUserId}/toggle-freeze" class="inline"><input type="hidden" name="_csrf" value="${csrfToken}"><button class="text-xs text-cyan-400 hover:underline">解冻</button></form>` : ''}
-            <form method="POST" action="/admin/api/users/${safeUserId}/reset-token" class="inline"><input type="hidden" name="_csrf" value="${csrfToken}"><button type="button" class="text-xs text-amber-400 hover:underline js-reset-token-btn">重置</button></form>
-            ${u.is_admin ? '' : `<button class="text-xs text-gray-500 hover:text-red-400 hover:underline js-delete-user" data-user-id="${safeUserId}" data-username="${safeUsername}">删除</button>`}
-          </div>
+          <div class="flex flex-wrap gap-3 pt-1.5 border-t border-white/5">${actionsHtml}</div>
         </div>`;
       }).join('');
 
@@ -213,10 +262,10 @@
       const pages = Math.ceil(total / limit);
       const start = (page - 1) * limit + 1;
       const end = Math.min(page * limit, total);
-      document.getElementById('users-page-info').textContent = `第 ${start}-${end} 条，共 ${total} 条`;
+      document.getElementById('users-page-info').textContent = `第 ${start}-${end} 条，共 ${total} 条（第 ${page}/${pages} 页）`;
       document.getElementById('users-page-info-m').textContent = `${start}-${end} / ${total}`;
 
-      // 分页按钮
+      // 分页按钮（含首页/末页）
       const nav = document.getElementById('users-pagination');
       const navM = document.getElementById('users-pagination-m');
       nav.innerHTML = '';
@@ -224,16 +273,21 @@
       if (pages <= 1) return;
       const mkBtn = (text, p, active) => {
         const b = document.createElement('button');
+        b.type = 'button';
         b.textContent = text;
         b.className = active ? 'px-2.5 py-1 rounded-lg text-xs bg-rose-600 text-white' : 'px-2.5 py-1 rounded-lg text-xs glass text-gray-400 hover:text-white hover:bg-white/10 transition';
         if (!active) b.onclick = () => loadUsers(p);
         return b;
       };
-      if (page > 1) { nav.appendChild(mkBtn('‹', page - 1, false)); navM.appendChild(mkBtn('‹', page - 1, false)); }
+      const appendBoth = (text, p, active) => {
+        nav.appendChild(mkBtn(text, p, active));
+        navM.appendChild(mkBtn(text, p, active));
+      };
+      if (page > 1) { appendBoth('«', 1, false); appendBoth('‹', page - 1, false); }
       let s = Math.max(1, page - 3), e = Math.min(pages, s + 6);
       if (e - s < 6) s = Math.max(1, e - 6);
-      for (let p = s; p <= e; p++) { nav.appendChild(mkBtn(p, p, p === page)); navM.appendChild(mkBtn(p, p, p === page)); }
-      if (page < pages) { nav.appendChild(mkBtn('›', page + 1, false)); navM.appendChild(mkBtn('›', page + 1, false)); }
+      for (let p = s; p <= e; p++) appendBoth(p, p, p === page);
+      if (page < pages) { appendBoth('›', page + 1, false); appendBoth('»', pages, false); }
     };
 
     window.filterUsers = function() {
@@ -241,7 +295,8 @@
       _searchTimer = setTimeout(() => loadUsers(1), 300);
     };
 
-    document.getElementById('user-search').addEventListener('input', filterUsers);
+    document.getElementById('user-search')?.addEventListener('input', filterUsers);
+    document.getElementById('user-status-filter')?.addEventListener('change', () => loadUsers(1));
     document.querySelectorAll('.js-user-sort[data-sort-col]').forEach((el) => {
       el.addEventListener('click', () => window.sortUsers(el.dataset.sortCol));
     });
@@ -251,12 +306,36 @@
         target.style.display = 'none';
       }
     }, true);
-    document.addEventListener('click', (e) => {
+    document.addEventListener('click', async (e) => {
+      const blockBtn = e.target.closest('.js-toggle-block');
+      if (blockBtn) {
+        const userId = Number(blockBtn.dataset.userId || 0);
+        if (userId <= 0) return;
+        const d = await _postUserAction('/admin/api/users/' + userId + '/toggle-block', {}, '封禁状态更新失败');
+        if (d) { showToast('✅ ' + (d.message || '操作成功')); loadUsers(_currentPage); }
+        return;
+      }
+      const freezeBtn = e.target.closest('.js-toggle-freeze');
+      if (freezeBtn) {
+        const userId = Number(freezeBtn.dataset.userId || 0);
+        if (userId <= 0) return;
+        const d = await _postUserAction('/admin/api/users/' + userId + '/toggle-freeze', {}, '冻结状态更新失败');
+        if (d) { showToast('✅ ' + (d.message || '操作成功')); loadUsers(_currentPage); }
+        return;
+      }
       const resetBtn = e.target.closest('.js-reset-token-btn');
       if (resetBtn) {
-        _confirm('重置订阅？').then((ok) => {
-          if (ok) resetBtn.closest('form')?.submit();
-        });
+        const userId = Number(resetBtn.dataset.userId || 0);
+        const username = resetBtn.dataset.username || '';
+        if (userId <= 0) return;
+        const ok = await _confirm(`重置 ${username || '该用户'} 的订阅链接并同步刷新全部节点 UUID？（旧节点配置将立即失效）`);
+        if (!ok) return;
+        const d = await _postUserAction('/admin/api/users/' + userId + '/reset-token', { rotateUuid: true }, '重置订阅失败');
+        if (d) {
+          const suffix = d.rotatedCount ? `（已刷新 ${d.rotatedCount} 个节点 UUID）` : '';
+          showToast('✅ ' + (d.message || '订阅已重置') + suffix);
+          loadUsers(_currentPage);
+        }
         return;
       }
       const trafficBtn = e.target.closest('.js-set-traffic-limit');
@@ -278,30 +357,23 @@
         const current = Number(groupBtn.dataset.currentLevel || 0);
         if (userId <= 0) return;
         const opts = _UG.map((g,i) => `${i === current ? '✓ ' : '  '}${i}: ${g.name}${g.badge ? ' '+g.badge : ''}`).join('\n');
-        _prompt('设置用户组\n' + opts, String(current)).then(val => {
-          if (val === null) return;
-          const level = parseInt(val);
-          if (isNaN(level) || level < 0 || level > 3) return;
-          fetch('/admin/api/users/' + userId + '/set-group', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-            body: JSON.stringify({ level })
-          }).then(r => r.json()).then(d => { if (d.ok) loadUsers(_currentPage); });
-        });
+        const val = await _prompt('设置用户组\n' + opts, String(current));
+        if (val === null) return;
+        const level = parseInt(val);
+        if (isNaN(level) || level < 0 || level > 3) return;
+        const d = await _postUserAction('/admin/api/users/' + userId + '/set-group', { level }, '设置用户组失败');
+        if (d) { showToast('✅ 用户组已更新'); loadUsers(_currentPage); }
+        return;
       }
       const delBtn = e.target.closest('.js-delete-user');
       if (delBtn) {
         const userId = Number(delBtn.dataset.userId || 0);
         const username = delBtn.dataset.username || '';
         if (userId <= 0) return;
-        _confirm(`确定删除用户 ${username}？此操作不可恢复`).then(ok => {
-          if (!ok) return;
-          fetch('/admin/api/users/' + userId + '/delete', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-            body: '{}'
-          }).then(r => r.json()).then(d => { if (d.ok) loadUsers(_currentPage); else alert(d.error || '删除失败'); });
-        });
+        const ok = await _confirm(`确定删除用户 ${username}？此操作不可恢复`);
+        if (!ok) return;
+        const d = await _postUserAction('/admin/api/users/' + userId + '/delete', {}, '删除失败');
+        if (d) { showToast('✅ 已删除用户 ' + username); loadUsers(_currentPage); }
       }
     });
 
@@ -312,36 +384,38 @@
 </div>
 
 <div class="tab-panel" data-tab="logs">
-  <!-- 子 Tab 切换 -->
-  <div class="flex gap-2 mb-4">
-    <button class="text-xs px-3 py-1.5 rounded-lg transition bg-rose-600 text-white js-log-type-btn" data-logtype="system">🖥️ 系统日志</button>
-    <button class="text-xs px-3 py-1.5 rounded-lg transition glass text-gray-400 hover:text-white js-log-type-btn" data-logtype="user">👤 操作日志</button>
-    <button class="text-xs px-3 py-1.5 rounded-lg transition glass text-gray-400 hover:text-white js-log-type-btn" data-logtype="all">📋 全部</button>
-    <div class="flex-1"></div>
-    <button id="btn-clear-logs" class="text-red-400 hover:text-red-300 text-xs">🗑 清空</button>
+  <!-- 子 Tab 切换 + 搜索 + 降噪 + 清理 -->
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+    <div class="flex flex-wrap items-center gap-2">
+      <button type="button" class="text-xs px-3 py-1.5 rounded-lg transition bg-rose-600 text-white js-log-type-btn" data-logtype="system">🖥️ 系统/告警</button>
+      <button type="button" class="text-xs px-3 py-1.5 rounded-lg transition glass text-gray-400 hover:text-white js-log-type-btn" data-logtype="user">👤 操作日志</button>
+      <button type="button" class="text-xs px-3 py-1.5 rounded-lg transition glass text-gray-400 hover:text-white js-log-type-btn" data-logtype="all">📋 全部</button>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <input type="text" id="log-search" placeholder="搜索用户/IP/操作/详情…" class="bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs w-48">
+      <button type="button" id="btn-clear-logs" class="text-red-400 hover:text-red-300 text-xs px-2 py-1 rounded-lg glass">🗑 清空当前分类</button>
+    </div>
   </div>
 
   <div class="glass rounded-2xl overflow-hidden">
-    <div class="overflow-x-auto max-h-[500px] overflow-y-auto">
+    <div class="overflow-x-auto max-h-[520px] overflow-y-auto">
       <table class="w-full text-sm text-left">
         <thead class="text-gray-500 border-b border-white/5 text-xs sticky top-0" style="background:rgba(15,11,30,0.95)">
-          <tr><th class="py-3 px-4">时间</th><th class="py-3 px-4">来源</th><th class="py-3 px-4">操作</th><th class="py-3 px-4">详情</th></tr>
+          <tr>
+            <th class="py-3 px-4 whitespace-nowrap">时间(北京)</th>
+            <th class="py-3 px-4 whitespace-nowrap">来源 / IP</th>
+            <th class="py-3 px-4 whitespace-nowrap">操作</th>
+            <th class="py-3 px-4">详情（点击可展开完整内容）</th>
+          </tr>
         </thead>
         <tbody class="text-gray-300" id="log-body">
-          <% logs.rows.forEach(function(l) { %>
-          <tr class="border-b border-white/5">
-            <td class="py-2 px-4 text-xs text-gray-500"><%= l.created_at %></td>
-            <td class="py-2 px-4 text-xs"><%= l.ip === 'system' ? '<span class="text-amber-400">系统</span>' : (l.username || '-') %></td>
-            <td class="py-2 px-4 text-xs"><%= l.action %></td>
-            <td class="py-2 px-4 text-xs text-gray-500 max-w-xs truncate"><%= l.detail || '' %></td>
-          </tr>
-          <% }); %>
+          <tr><td colspan="4" class="py-6 px-4 text-gray-500 text-xs text-center">点击「📋 日志」标签加载数据</td></tr>
         </tbody>
       </table>
     </div>
-    <div class="flex items-center justify-between p-3 border-t border-white/5">
-      <span class="text-gray-600 text-xs" id="log-info">共 <%= logs.total %> 条</span>
-      <div class="flex gap-1" id="log-pager"></div>
+    <div class="flex flex-wrap items-center justify-between gap-2 p-3 border-t border-white/5">
+      <span class="text-gray-500 text-xs" id="log-info">共 - 条</span>
+      <div class="flex flex-wrap gap-1" id="log-pager"></div>
     </div>
   </div>
 </div>
@@ -349,50 +423,84 @@
 <!-- 安全中心 Tab -->
 <div class="tab-panel space-y-4" data-tab="abuse">
   <div class="glass rounded-2xl p-5">
-    <h3 class="text-white text-sm font-medium mb-3">⚙️ 风控配置</h3>
-    <p class="text-gray-600 text-xs mb-3">订阅防护参数，保存后立即生效无需重启</p>
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
       <div>
-        <label class="text-gray-500 text-xs block mb-1">防护模式</label>
+        <h3 class="text-white text-sm font-medium">⚙️ 风控配置</h3>
+        <p class="text-gray-500 text-xs mt-0.5">订阅防刷与防分享设置，保存后立即生效</p>
+      </div>
+      <div class="flex items-center gap-1.5 flex-wrap">
+        <span class="text-[11px] text-gray-500 mr-1">一键预设:</span>
+        <button type="button" data-guard-preset="loose" class="js-guard-preset glass text-emerald-300 hover:bg-white/10 text-xs px-2.5 py-1 rounded-lg transition">🟢 宽松（仅防刷）</button>
+        <button type="button" data-guard-preset="standard" class="js-guard-preset glass text-amber-300 hover:bg-white/10 text-xs px-2.5 py-1 rounded-lg transition">🟡 标准（推荐）</button>
+        <button type="button" data-guard-preset="strict" class="js-guard-preset glass text-rose-300 hover:bg-white/10 text-xs px-2.5 py-1 rounded-lg transition">🔴 严格（严防分享）</button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 mb-3">
+      <div>
+        <label class="text-gray-400 text-xs block mb-1">1. 客户端拦截</label>
         <select id="guard-mode" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-          <option value="off">关闭</option><option value="observe">观察（仅记录）</option><option value="enforce">强制（拦截）</option>
+          <option value="off">关闭（允许所有访问）</option>
+          <option value="observe">仅观察（只记录不拦截）</option>
+          <option value="enforce">严格拦截（只放行代理软件）</option>
         </select>
       </div>
       <div>
-        <label class="text-gray-500 text-xs block mb-1">Token 限速窗口(秒)</label>
-        <input type="number" id="guard-token-window" min="1" max="3600" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
+        <label class="text-gray-400 text-xs block mb-1">2. 防订阅分享（24h）</label>
+        <select id="guard-auto-reset-select" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
+          <option value="0">不开启自动重置</option>
+          <option value="1">最多 1 个客户端（第 2 个重置）</option>
+          <option value="2">最多 2 个客户端（第 3 个重置）</option>
+          <option value="3">最多 3 个客户端（第 4 个重置）</option>
+          <option value="5">最多 5 个客户端（第 6 个重置）</option>
+          <option value="custom">自定义上限…</option>
+        </select>
+        <input type="number" id="guard-auto-reset-ua-24h-limit" min="0" max="20" class="hidden mt-1.5 w-full bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs" placeholder="填允许的客户端数（0=关闭）">
       </div>
       <div>
-        <label class="text-gray-500 text-xs block mb-1">窗口内最大请求</label>
+        <label class="text-gray-400 text-xs block mb-1" id="guard-rate-label">3. 每分钟最多拉取（次）</label>
         <input type="number" id="guard-token-max-req" min="1" max="1000" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
       </div>
       <div>
-        <label class="text-gray-500 text-xs block mb-1">封禁时长(秒)</label>
-        <input type="number" id="guard-token-ban" min="5" max="86400" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-      </div>
-      <div>
-        <label class="text-gray-500 text-xs block mb-1">行为检测窗口(秒)</label>
-        <input type="number" id="guard-behavior-window" min="5" max="3600" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-      </div>
-      <div>
-        <label class="text-gray-500 text-xs block mb-1">最大 IP 数</label>
-        <input type="number" id="guard-max-ips" min="1" max="100" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-      </div>
-      <div>
-        <label class="text-gray-500 text-xs block mb-1">最大 UA 数</label>
-        <input type="number" id="guard-max-uas" min="1" max="100" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-      </div>
-      <div>
-        <label class="text-gray-500 text-xs block mb-1">24h UA 超限自动重置订阅和UUID</label>
-        <input type="number" id="guard-auto-reset-ua-24h-limit" min="0" max="20" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm" placeholder="0=关闭，2=第3个UA触发">
+        <label class="text-gray-400 text-xs block mb-1">4. 超限临时封禁（分钟）</label>
+        <input type="number" id="guard-token-ban-min" min="1" max="1440" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
       </div>
     </div>
-    <div class="mb-3">
-      <label class="text-gray-500 text-xs block mb-1">UA 白名单（逗号分隔，留空用默认）</label>
-      <input type="text" id="guard-ua-allowlist" placeholder="clash,v2rayn,shadowrocket..." class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-    </div>
-    <p class="text-gray-600 text-xs mb-3">示例：设为 <code>2</code> 时，同一用户 24 小时内出现第 3 个不同 UA，会自动重置订阅链接和该用户全部节点 UUID；旧订阅和旧节点配置都会失效，并清空该用户最近 24 小时的订阅访问记录重新计数。</p>
-    <button id="btn-save-guard" class="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-sm transition">保存</button>
+
+    <label class="flex items-center gap-2 text-xs text-gray-300 mb-3 cursor-pointer">
+      <input type="checkbox" id="guard-notify-user-tg" class="accent-rose-500">
+      <span>触发 429 限流/异常切换 或 24h 多客户端重置时，TG 私聊提醒已绑定用户（24 小时内最多通知 1 次，403 不通知）</span>
+    </label>
+
+    <div id="guard-summary-text" class="text-xs text-white bg-black/20 border border-white/10 rounded-xl px-3 py-2 mb-3">加载中...</div>
+
+    <details class="mb-3 rounded-xl bg-black/20 border border-white/5 px-3 py-2">
+      <summary class="text-xs text-gray-400 cursor-pointer hover:text-gray-200 select-none">🔧 高级参数（默认已调优，一般无需修改）</summary>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
+        <div>
+          <label class="text-gray-500 text-xs block mb-1">限速统计窗口（秒）</label>
+          <input type="number" id="guard-token-window" min="1" max="3600" class="w-full bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+        </div>
+        <div>
+          <label class="text-gray-500 text-xs block mb-1">突发检测窗口（秒）</label>
+          <input type="number" id="guard-behavior-window" min="5" max="3600" class="w-full bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+        </div>
+        <div>
+          <label class="text-gray-500 text-xs block mb-1">突发窗口最多 IP 数</label>
+          <input type="number" id="guard-max-ips" min="1" max="100" class="w-full bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+        </div>
+        <div>
+          <label class="text-gray-500 text-xs block mb-1">突发窗口最多客户端数</label>
+          <input type="number" id="guard-max-uas" min="1" max="100" class="w-full bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+        </div>
+      </div>
+      <div class="mt-3">
+        <label class="text-gray-500 text-xs block mb-1">自定义客户端白名单（逗号分隔正则，留空使用内置 Clash / Shadowrocket / Mihomo 等列表）</label>
+        <input type="text" id="guard-ua-allowlist" placeholder="留空即使用默认主流客户端白名单" class="w-full bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+      </div>
+    </details>
+
+    <button id="btn-save-guard" class="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-sm transition">保存风控配置</button>
   </div>
 
   <div class="glass rounded-2xl p-5">
@@ -411,10 +519,12 @@
         <select id="substats-sort" class="bg-black/30 text-gray-300 text-xs px-2 py-1 rounded-lg border border-white/10">
           <option value="request">总请求</option><option value="success">成功数</option><option value="deny">拒绝数</option><option value="ok_rate">成功率</option><option value="ip">IP数量</option><option value="ua">UA数量</option><option value="last">最近拉取</option>
         </select>
+        <input type="text" id="substats-search" placeholder="搜索用户名或 ID…" class="bg-black/30 text-white text-xs px-2.5 py-1 rounded-lg border border-white/10 w-36">
         <label class="flex items-center gap-1 text-gray-400 text-xs"><input type="checkbox" id="substats-high" class="accent-rose-500"> 仅高风险用户</label>
         <button id="btn-load-substats" class="bg-rose-600 hover:bg-rose-500 text-white text-xs px-3 py-1.5 rounded-lg transition">查询</button>
       </div>
       <div id="substats-overview" class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3"></div>
+      <div id="substats-invalid-tokens" class="mb-3"></div>
       <div id="substats-result">
         <p class="text-gray-600 text-sm text-center py-4">点击「查询」查看统计</p>
       </div>
@@ -427,6 +537,7 @@
         </select>
         <button id="btn-load-multinode" class="bg-rose-600 hover:bg-rose-500 text-white text-xs px-3 py-1.5 rounded-lg transition">查询</button>
       </div>
+      <p class="text-[11px] text-gray-500 mb-3">仅记录观察（不自动封禁）：120 秒滑动窗口内，至少 3 台物理节点各自产生 ≥ 2 MB 有效流量且合计 ≥ 50 MB 时记录一次（过滤测速包，同用户冷却 10 分钟）。</p>
       <div id="multinode-overview" class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3"></div>
       <div id="multinode-result">
         <p class="text-gray-600 text-sm text-center py-4">点击「查询」查看并发观察</p>
@@ -435,7 +546,10 @@
     </div>
   </div>
   <div class="glass rounded-2xl p-5 hidden" id="substats-detail-panel">
-    <h3 class="text-white text-sm font-medium mb-3" id="substats-detail-title">用户详情</h3>
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <h3 class="text-white text-sm font-medium" id="substats-detail-title">用户详情</h3>
+      <div id="substats-detail-actions" class="flex items-center gap-2 flex-wrap"></div>
+    </div>
     <div id="substats-detail"></div>
   </div>
 </div>
@@ -681,18 +795,34 @@
   <!-- 自动化运维配置 -->
   <div class="glass rounded-2xl p-5">
     <div class="flex items-center justify-between mb-4">
-      <h3 class="text-white text-sm font-medium">🤖 自动化运维</h3>
+      <div>
+        <h3 class="text-white text-sm font-medium">🤖 自动化运维</h3>
+        <p class="text-gray-500 text-xs mt-0.5">流量监控、自动清理与节点自愈策略，保存后立即生效</p>
+      </div>
       <button id="btn-save-automation" class="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-sm transition">保存配置</button>
     </div>
 
-    <!-- 流量超标策略 -->
-    <div class="mb-4">
-      <h4 class="text-gray-400 text-xs font-medium mb-2 uppercase tracking-wider">流量超标策略</h4>
+    <!-- 1. 流量监控与自动管控 -->
+    <div class="mb-5">
+      <h4 class="text-gray-400 text-xs font-medium mb-2 uppercase tracking-wider">流量监控与自动管控</h4>
       <div class="space-y-3">
+        <div class="p-3 rounded-xl bg-black/20 border border-white/5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span class="text-white text-sm">管理员单日告警阈值</span>
+              <p class="text-gray-500 text-[11px] mt-0.5">任意用户当日流量达到此值时，每天向管理员发送 1 次告警（始终生效）</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <input type="number" id="traffic-exceed-threshold-gb" min="1" max="10000" value="20" class="w-28 bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-sm">
+              <span class="text-gray-400 text-xs">GB/天</span>
+            </div>
+          </div>
+        </div>
+
         <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 cursor-pointer hover:bg-white/5 transition">
           <div>
-            <span class="text-white text-sm">流量超标自动冻结</span>
-            <p class="text-gray-600 text-[11px] mt-0.5">关闭后仅发送通知，不会自动冻结用户；用户登录面板后自动解冻</p>
+            <span class="text-white text-sm">单日超额自动冻结用户</span>
+            <p class="text-gray-500 text-[11px] mt-0.5">开启后达到阈值会自动冻结（用户登录网站后自动解冻）；关闭则仅通知管理员不冻结</p>
           </div>
           <div class="relative">
             <input type="checkbox" id="auto-freeze-traffic-enabled" class="sr-only peer">
@@ -700,62 +830,52 @@
             <div class="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full transition-transform peer-checked:translate-x-4"></div>
           </div>
         </label>
-        <div id="traffic-freeze-options">
+
+        <div id="traffic-freeze-options" class="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 rounded-xl bg-black/20 border border-white/5">
           <div>
-            <label class="text-gray-500 text-xs block mb-1">处置方式</label>
+            <label class="text-gray-400 text-xs block mb-1">自动冻结触发条件</label>
             <select id="traffic-exceed-action" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-              <option value="notify">仅通知（超硬上限才冻结）</option>
-              <option value="freeze">超阈值自动冻结</option>
+              <option value="notify">达到下方「硬上限」才冻结（推荐）</option>
+              <option value="freeze">达到「管理员告警阈值」立即冻结</option>
             </select>
           </div>
-          <div class="grid grid-cols-2 gap-3 mt-3">
-            <div>
-              <label class="text-gray-500 text-xs block mb-1">告警阈值 (GB/天)</label>
-              <input type="number" id="traffic-exceed-threshold-gb" min="1" max="10000" value="20" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-            </div>
-            <div>
-              <label class="text-gray-500 text-xs block mb-1">硬上限 (GB/天)</label>
-              <input type="number" id="traffic-exceed-hard-limit-gb" min="1" max="10000" value="50" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-            </div>
+          <div id="traffic-hard-limit-wrap">
+            <label class="text-gray-400 text-xs block mb-1">冻结硬上限 (GB/天，须 ≥ 告警阈值)</label>
+            <input type="number" id="traffic-exceed-hard-limit-gb" min="1" max="10000" value="50" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
           </div>
-          <p class="text-gray-600 text-[11px] mt-2">「仅通知」模式：超告警阈值发通知，超硬上限才冻结；「自动冻结」模式：超阈值即冻结</p>
         </div>
+
+        <div class="p-3 rounded-xl bg-black/20 border border-white/5 space-y-2">
+          <label class="flex items-center justify-between cursor-pointer">
+            <div>
+              <span class="text-white text-sm">用户单日 TG 私聊预警</span>
+              <p class="text-gray-500 text-[11px] mt-0.5">已绑定 TG 的用户当日流量超过下方阈值时，私聊提醒用户本人检查订阅是否泄露（每日最多 1 次）</p>
+            </div>
+            <div class="relative">
+              <input type="checkbox" id="traffic-alert-enabled" class="sr-only peer">
+              <div class="w-9 h-5 bg-gray-600 rounded-full peer-checked:bg-rose-500 transition-colors"></div>
+              <div class="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full transition-transform peer-checked:translate-x-4"></div>
+            </div>
+          </label>
+          <div id="traffic-alert-options" class="flex items-center gap-2">
+            <span class="text-gray-400 text-xs">私聊预警阈值：</span>
+            <input type="number" id="traffic-alert-threshold-gb" min="1" max="10000" value="100" class="w-28 bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-sm">
+            <span class="text-gray-400 text-xs">GB/天</span>
+          </div>
+        </div>
+
+        <div id="automation-traffic-summary" class="text-xs text-white bg-black/20 border border-white/10 rounded-xl px-3 py-2">加载中...</div>
       </div>
     </div>
 
-    <!-- 用户流量预警（发到用户 TG 私聊） -->
-    <div class="mb-4">
-      <h4 class="text-gray-400 text-xs font-medium mb-2 uppercase tracking-wider">用户流量预警</h4>
-      <div class="space-y-3">
-        <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 cursor-pointer hover:bg-white/5 transition">
-          <div>
-            <span class="text-white text-sm">单日流量预警</span>
-            <p class="text-gray-600 text-[11px] mt-0.5">已绑定 TG 的用户当日流量超过阈值时，由机器人私聊提醒用户检查订阅是否泄露。同一用户每日仅提醒一次。</p>
-          </div>
-          <div class="relative">
-            <input type="checkbox" id="traffic-alert-enabled" class="sr-only peer">
-            <div class="w-9 h-5 bg-gray-600 rounded-full peer-checked:bg-rose-500 transition-colors"></div>
-            <div class="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full transition-transform peer-checked:translate-x-4"></div>
-          </div>
-        </label>
-        <div id="traffic-alert-options">
-          <label class="text-gray-500 text-xs block mb-1">阈值 (GB/天)</label>
-          <div class="flex items-center gap-2">
-            <input type="number" id="traffic-alert-threshold-gb" min="1" max="10000" value="100" class="w-32 bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-            <span class="text-gray-500 text-sm">GB</span>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- TG 未签到自动删除 -->
-    <div class="mb-4">
+    <!-- 2. TG 未签到自动删除 -->
+    <div class="mb-5">
       <h4 class="text-gray-400 text-xs font-medium mb-2 uppercase tracking-wider">TG 未签到策略</h4>
-      <div class="space-y-3">
-        <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 cursor-pointer hover:bg-white/5 transition">
+      <div class="p-3 rounded-xl bg-black/20 border border-white/5 space-y-3">
+        <label class="flex items-center justify-between cursor-pointer">
           <div>
             <span class="text-white text-sm">未签到自动删除</span>
-            <p class="text-gray-600 text-[11px] mt-0.5">超过指定天数未在 TG 签到的用户将被自动删除账户（绑定 TG 后从未签到过的按注册日期起算）。在删除前 1 天将自动向用户发送 Telegram 私聊注销预警。</p>
+            <p class="text-gray-500 text-[11px] mt-0.5">按北京时间统计，已绑定 TG 的用户连续超过指定天数未签到将自动删号（刚绑定的老用户从绑定日起算），删除前 1 天私聊预警。</p>
           </div>
           <div class="relative">
             <input type="checkbox" id="auto-freeze-no-checkin-enabled" class="sr-only peer">
@@ -763,14 +883,50 @@
             <div class="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full transition-transform peer-checked:translate-x-4"></div>
           </div>
         </label>
-        <div id="no-checkin-freeze-options">
-          <label class="text-gray-500 text-xs block mb-1">未签到天数阈值</label>
-          <div class="flex items-center gap-2">
-            <input type="number" id="auto-freeze-no-checkin-days" min="1" max="365" value="30" class="w-32 bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
-            <span class="text-gray-500 text-sm">天</span>
-          </div>
+        <div id="no-checkin-freeze-options" class="flex items-center gap-2">
+          <span class="text-gray-400 text-xs">未签到天数阈值：</span>
+          <input type="number" id="auto-freeze-no-checkin-days" min="1" max="365" value="30" class="w-28 bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-sm">
+          <span class="text-gray-400 text-xs">天</span>
         </div>
       </div>
+    </div>
+
+    <!-- 3. 节点自愈与资源告警（折叠高级配置） -->
+    <div class="mb-5">
+      <details class="rounded-xl bg-black/20 border border-white/5 px-3 py-2.5">
+        <summary class="text-xs text-gray-300 cursor-pointer hover:text-white select-none font-medium">🩺 节点自愈与资源告警阈值（点击展开调节）</summary>
+        <div class="mt-3 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-3 p-2.5 rounded-xl bg-black/20">
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" id="auto-restart-xray" class="accent-rose-500">
+              <span class="text-white text-xs">服务离线自动重启（Xray / Hysteria）</span>
+            </label>
+            <div class="flex items-center gap-2">
+              <span class="text-gray-400 text-xs">连续最多尝试：</span>
+              <input type="number" id="auto-restart-max" min="0" max="10" value="2" class="w-20 bg-black/30 text-white px-2.5 py-1 rounded-lg border border-white/10 text-xs">
+              <span class="text-gray-400 text-xs">次</span>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div>
+              <label class="text-gray-400 text-xs block mb-1">磁盘告警阈值 (%)</label>
+              <input type="number" id="resource-alert-disk" min="0" max="100" step="1" value="90" class="w-full bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+            </div>
+            <div>
+              <label class="text-gray-400 text-xs block mb-1">内存告警阈值 (%)</label>
+              <input type="number" id="resource-alert-mem" min="0" max="100" step="1" value="90" class="w-full bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+            </div>
+            <div>
+              <label class="text-gray-400 text-xs block mb-1">系统负载告警 (Load)</label>
+              <input type="number" id="resource-alert-load" min="0" max="100" step="0.5" value="2" class="w-full bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+            </div>
+            <div>
+              <label class="text-gray-400 text-xs block mb-1">同类告警冷却 (分钟)</label>
+              <input type="number" id="resource-alert-cooldown" min="1" max="1440" value="60" class="w-full bg-black/30 text-white px-3 py-1.5 rounded-xl border border-white/10 text-xs">
+            </div>
+          </div>
+        </div>
+      </details>
     </div>
 
     <!-- Agent 批量更新 -->
@@ -862,7 +1018,7 @@
   <div class="glass rounded-2xl p-5">
     <h3 class="text-white text-sm font-medium mb-3">🔗 节点绑定 AWS 实例</h3>
     <p class="text-gray-600 text-xs mb-3">绑定后，被墙时自动换 IP；也可手动换 IP</p>
-    <div class="space-y-2">
+    <div id="aws-node-bindings" class="space-y-2">
       <% nodes.filter(n => !n.is_manual).forEach(function(n) { %>
       <div class="flex items-center justify-between p-3 rounded-xl bg-black/20">
         <div class="flex items-center gap-2">
@@ -898,12 +1054,12 @@
         </div>
         <div class="grid grid-cols-2 gap-2">
           <div>
-            <label class="text-gray-500 text-xs block mb-1">Access Key</label>
-            <input type="text" id="edit-aws-ak" readonly class="w-full bg-black/20 text-gray-400 px-3 py-2 rounded-xl border border-white/10 text-sm">
+            <label class="text-gray-500 text-xs block mb-1">Access Key（留空保留原值）</label>
+            <input type="text" id="edit-aws-ak" placeholder="留空保留原 AK" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
           </div>
           <div>
-            <label class="text-gray-500 text-xs block mb-1">Secret Key</label>
-            <input type="text" id="edit-aws-sk" readonly value="******** (已保存)" class="w-full bg-black/20 text-gray-400 px-3 py-2 rounded-xl border border-white/10 text-sm">
+            <label class="text-gray-500 text-xs block mb-1">Secret Key（留空保留原值）</label>
+            <input type="password" id="edit-aws-sk" placeholder="留空保留原 SK" class="w-full bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
           </div>
         </div>
         <div>
@@ -912,8 +1068,12 @@
             <input type="text" id="edit-aws-socks" placeholder="socks5://user:pass@host:port（留空清除）" class="flex-1 bg-black/30 text-white px-3 py-2 rounded-xl border border-white/10 text-sm">
             <button type="button" id="btn-test-edit-socks-proxy" class="glass text-gray-300 hover:text-white px-4 py-2 rounded-xl text-sm transition">验证</button>
           </div>
+          <p id="edit-aws-socks-hint" class="hidden text-[11px] text-cyan-400 mt-1">当前已保存 SOCKS5 用户名/密码；未重新输入 user:pass@ 时将自动保留原凭据。</p>
           <p id="edit-aws-socks-test" class="text-[11px] text-gray-500 mt-1"></p>
         </div>
+        <label class="flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+          <input type="checkbox" id="edit-aws-enabled" checked class="accent-rose-500"> 启用该 AWS 账号
+        </label>
         <div class="flex gap-2 pt-1">
           <button type="button" id="btn-save-aws-edit" class="flex-1 bg-rose-600 hover:bg-rose-500 text-white py-2 rounded-xl text-sm transition">保存修改</button>
           <button type="button" id="btn-close-aws-edit-modal" class="flex-1 glass text-gray-300 hover:text-white py-2 rounded-xl text-sm transition">取消</button>
@@ -1005,13 +1165,131 @@
   document.querySelectorAll('.js-log-type-btn[data-logtype]').forEach((btn) => {
     btn.addEventListener('click', () => switchLogType(btn.dataset.logtype));
   });
-  document.getElementById('btn-clear-logs')?.addEventListener('click', () => clearLogs());
+  document.getElementById('btn-clear-logs')?.addEventListener('click', () => clearLogs(currentLogType));
   document.getElementById('security-view-substats')?.addEventListener('click', () => window.switchSecurityView && window.switchSecurityView('substats'));
   document.getElementById('security-view-multinode')?.addEventListener('click', () => window.switchSecurityView && window.switchSecurityView('multiNode'));
   document.getElementById('btn-load-substats')?.addEventListener('click', () => window.loadSubStats && window.loadSubStats(1));
   document.getElementById('btn-load-multinode')?.addEventListener('click', () => window.loadMultiNodeObservations && window.loadMultiNodeObservations(1));
 
-  // 风控配置
+  // 风控配置（简洁模式 + 预设 + 一句话规则摘要）
+  const GUARD_PRESETS = {
+    loose: {
+      label: '宽松（仅防刷）',
+      mode: 'off',
+      tokenWindowSec: 60,
+      tokenMaxReq: 30,
+      tokenBanMin: 10,
+      behaviorWindowSec: 120,
+      maxIps: 8,
+      maxUas: 5,
+      autoResetLimit: 0,
+    },
+    standard: {
+      label: '标准（推荐）',
+      mode: 'enforce',
+      tokenWindowSec: 60,
+      tokenMaxReq: 20,
+      tokenBanMin: 15,
+      behaviorWindowSec: 120,
+      maxIps: 6,
+      maxUas: 4,
+      autoResetLimit: 3,
+    },
+    strict: {
+      label: '严格（严防分享）',
+      mode: 'enforce',
+      tokenWindowSec: 60,
+      tokenMaxReq: 12,
+      tokenBanMin: 30,
+      behaviorWindowSec: 180,
+      maxIps: 4,
+      maxUas: 2,
+      autoResetLimit: 2,
+    },
+  };
+  const GUARD_PRESET_OPTIONS = new Set(['0', '1', '2', '3', '5']);
+
+  function syncAutoResetSelect(limitVal) {
+    const sel = document.getElementById('guard-auto-reset-select');
+    const customInput = document.getElementById('guard-auto-reset-ua-24h-limit');
+    if (!sel || !customInput) return;
+    const strVal = String(Math.max(0, parseInt(limitVal, 10) || 0));
+    customInput.value = strVal;
+    if (GUARD_PRESET_OPTIONS.has(strVal)) {
+      sel.value = strVal;
+      customInput.classList.add('hidden');
+    } else {
+      sel.value = 'custom';
+      customInput.classList.remove('hidden');
+    }
+  }
+
+  function updateGuardSummary() {
+    const el = id => document.getElementById(id);
+    const summaryEl = el('guard-summary-text');
+    const rateLabelEl = el('guard-rate-label');
+    if (!summaryEl) return;
+
+    const mode = el('guard-mode')?.value || 'off';
+    const winSec = Math.max(1, parseInt(el('guard-token-window')?.value, 10) || 60);
+    const maxReq = Math.max(1, parseInt(el('guard-token-max-req')?.value, 10) || 20);
+    const banMin = Math.max(1, parseInt(el('guard-token-ban-min')?.value, 10) || 15);
+    const autoReset = Math.max(0, parseInt(el('guard-auto-reset-ua-24h-limit')?.value, 10) || 0);
+
+    if (rateLabelEl) {
+      rateLabelEl.textContent = winSec === 60
+        ? '3. 每分钟最多拉取（次）'
+        : ('3. 每 ' + winSec + ' 秒最多拉取（次）');
+    }
+
+    const modeText = mode === 'enforce'
+      ? '拦截非代理软件请求'
+      : (mode === 'observe' ? '仅记录未知客户端（不拦截）' : '不拦截客户端类型');
+    const rateText = (winSec === 60 ? '每分钟' : ('每 ' + winSec + ' 秒')) + '最多拉取 ' + maxReq + ' 次（超限临时封 ' + banMin + ' 分钟）';
+    const resetText = autoReset > 0
+      ? ('24h 内出现第 ' + (autoReset + 1) + ' 个客户端自动重置订阅和 UUID')
+      : '24h 不自动重置订阅';
+
+    summaryEl.textContent = '📌 当前规则：' + modeText + ' · ' + rateText + ' · ' + resetText;
+  }
+
+  function applyGuardPreset(presetKey) {
+    const p = GUARD_PRESETS[presetKey];
+    if (!p) return;
+    const el = id => document.getElementById(id);
+    el('guard-mode').value = p.mode;
+    el('guard-token-window').value = p.tokenWindowSec;
+    el('guard-token-max-req').value = p.tokenMaxReq;
+    el('guard-token-ban-min').value = p.tokenBanMin;
+    el('guard-behavior-window').value = p.behaviorWindowSec;
+    el('guard-max-ips').value = p.maxIps;
+    el('guard-max-uas').value = p.maxUas;
+    syncAutoResetSelect(p.autoResetLimit);
+    updateGuardSummary();
+    showToast('已套用「' + p.label + '」预设，点击下方「保存风控配置」生效');
+  }
+
+  document.querySelectorAll('.js-guard-preset').forEach((btn) => {
+    btn.addEventListener('click', () => applyGuardPreset(btn.dataset.guardPreset));
+  });
+  document.getElementById('guard-auto-reset-select')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    const customInput = document.getElementById('guard-auto-reset-ua-24h-limit');
+    if (!customInput) return;
+    if (val === 'custom') {
+      customInput.classList.remove('hidden');
+      customInput.focus();
+    } else {
+      customInput.value = val;
+      customInput.classList.add('hidden');
+    }
+    updateGuardSummary();
+  });
+  ['guard-mode', 'guard-token-window', 'guard-token-max-req', 'guard-token-ban-min', 'guard-auto-reset-ua-24h-limit'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', updateGuardSummary);
+    document.getElementById(id)?.addEventListener('change', updateGuardSummary);
+  });
+
   (async function loadGuardConfig() {
     try {
       const res = await fetch('/admin/api/guard-config', { headers: { 'X-CSRF-Token': window._csrf || '' } });
@@ -1020,28 +1298,32 @@
       const c = d.config;
       const el = id => document.getElementById(id);
       el('guard-mode').value = c.guard_mode || 'off';
-      el('guard-token-window').value = Math.round((parseInt(c.guard_token_window_ms) || 60000) / 1000);
+      el('guard-token-window').value = Math.max(1, Math.round((parseInt(c.guard_token_window_ms) || 60000) / 1000));
       el('guard-token-max-req').value = parseInt(c.guard_token_max_req) || 20;
-      el('guard-token-ban').value = Math.round((parseInt(c.guard_token_ban_ms) || 900000) / 1000);
-      el('guard-behavior-window').value = Math.round((parseInt(c.guard_behavior_window_ms) || 120000) / 1000);
+      el('guard-token-ban-min').value = Math.max(1, Math.round((parseInt(c.guard_token_ban_ms) || 900000) / 60000));
+      el('guard-behavior-window').value = Math.max(5, Math.round((parseInt(c.guard_behavior_window_ms) || 120000) / 1000));
       el('guard-max-ips').value = parseInt(c.guard_behavior_max_ips) || 6;
       el('guard-max-uas').value = parseInt(c.guard_behavior_max_uas) || 4;
-      el('guard-auto-reset-ua-24h-limit').value = parseInt(c.guard_auto_reset_ua_24h_limit) || 0;
+      syncAutoResetSelect(parseInt(c.guard_auto_reset_ua_24h_limit) || 0);
       el('guard-ua-allowlist').value = c.guard_ua_allowlist || '';
+      if (el('guard-notify-user-tg')) el('guard-notify-user-tg').checked = c.guard_notify_user_tg !== 'false';
+      updateGuardSummary();
     } catch (_) {}
   })();
   document.getElementById('btn-save-guard')?.addEventListener('click', async () => {
     const el = id => document.getElementById(id);
+    const banMin = Math.max(1, parseInt(el('guard-token-ban-min').value, 10) || 15);
     const config = {
       guard_mode: el('guard-mode').value,
-      guard_token_window_ms: String((parseInt(el('guard-token-window').value) || 60) * 1000),
-      guard_token_max_req: el('guard-token-max-req').value,
-      guard_token_ban_ms: String((parseInt(el('guard-token-ban').value) || 900) * 1000),
-      guard_behavior_window_ms: String((parseInt(el('guard-behavior-window').value) || 120) * 1000),
-      guard_behavior_max_ips: el('guard-max-ips').value,
-      guard_behavior_max_uas: el('guard-max-uas').value,
-      guard_auto_reset_ua_24h_limit: el('guard-auto-reset-ua-24h-limit').value,
+      guard_token_window_ms: String((Math.max(1, parseInt(el('guard-token-window').value, 10) || 60)) * 1000),
+      guard_token_max_req: String(Math.max(1, parseInt(el('guard-token-max-req').value, 10) || 20)),
+      guard_token_ban_ms: String(banMin * 60000),
+      guard_behavior_window_ms: String((Math.max(5, parseInt(el('guard-behavior-window').value, 10) || 120)) * 1000),
+      guard_behavior_max_ips: String(Math.max(1, parseInt(el('guard-max-ips').value, 10) || 6)),
+      guard_behavior_max_uas: String(Math.max(1, parseInt(el('guard-max-uas').value, 10) || 4)),
+      guard_auto_reset_ua_24h_limit: String(Math.max(0, parseInt(el('guard-auto-reset-ua-24h-limit').value, 10) || 0)),
       guard_ua_allowlist: el('guard-ua-allowlist').value,
+      guard_notify_user_tg: el('guard-notify-user-tg')?.checked ? 'true' : 'false',
     };
     const res = await fetch('/admin/api/guard-config', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' }, body: JSON.stringify({ config }) });
     const d = await res.json().catch(() => ({}));
@@ -1152,6 +1434,7 @@
     }
   }
   function renderAwsRegions(d) {
+    window._awsRegionMeta = d.meta || {};
     const container = document.getElementById('aws-regions-list');
     const enabledSet = new Set(d.enabled);
     const summaryEl = document.getElementById('aws-regions-summary');
@@ -1261,7 +1544,10 @@
       const d = await res.json();
       if (d.ok) {
         showToast(d.bound ? `✅ 已自动绑定 ${d.bound} 个节点` : '没有找到可匹配的未绑定节点');
-        if (d.bound) loadAllInstances(true);
+        if (d.bound) {
+          if (typeof refreshAwsBindings === 'function') refreshAwsBindings();
+          loadAllInstances(true);
+        }
       } else showToast('❌ ' + (d.error || '绑定失败'));
     } catch { showToast('❌ 网络错误'); }
     btn.disabled = false; btn.textContent = '🔗 智能绑定';
@@ -1269,14 +1555,22 @@
   document.getElementById('btn-test-socks-proxy')?.addEventListener('click', () => testSocksProxy());
   document.getElementById('btn-save-aws-config')?.addEventListener('click', () => saveAwsConfig());
 
-  document.querySelectorAll('.js-swap-node-ip').forEach((btn) => {
-    btn.addEventListener('click', () => swapNodeIp(Number(btn.dataset.nodeId || 0), btn.dataset.nodeName || ''));
-  });
-  document.querySelectorAll('.js-unbind-aws').forEach((btn) => {
-    btn.addEventListener('click', () => unbindAws(Number(btn.dataset.nodeId || 0)));
-  });
-  document.querySelectorAll('.js-show-bind-aws').forEach((btn) => {
-    btn.addEventListener('click', () => showBindAws(Number(btn.dataset.nodeId || 0)));
+  // 委托绑定节点绑定区事件，支持局部刷新 DOM 且正确传入按钮引用给 btnLoading
+  document.getElementById('aws-node-bindings')?.addEventListener('click', (e) => {
+    const swapBtn = e.target.closest('.js-swap-node-ip');
+    if (swapBtn) {
+      swapNodeIp(Number(swapBtn.dataset.nodeId || 0), swapBtn.dataset.nodeName || '', swapBtn);
+      return;
+    }
+    const unbindBtn = e.target.closest('.js-unbind-aws');
+    if (unbindBtn) {
+      unbindAws(Number(unbindBtn.dataset.nodeId || 0));
+      return;
+    }
+    const bindBtn = e.target.closest('.js-show-bind-aws');
+    if (bindBtn) {
+      showBindAws(Number(bindBtn.dataset.nodeId || 0));
+    }
   });
 
   const awsEditModal = document.getElementById('aws-edit-modal');
@@ -1295,70 +1589,126 @@
   });
 
   // ─── 自动化运维配置 ───
-  function updateFreezeOptionsVisibility() {
-    const trafficEnabled = document.getElementById('auto-freeze-traffic-enabled')?.checked;
-    const trafficOpts = document.getElementById('traffic-freeze-options');
-    if (trafficOpts) trafficOpts.style.opacity = trafficEnabled ? '1' : '0.4';
+  function updateAutomationSummary() {
+    const el = id => document.getElementById(id);
+    const sumEl = el('automation-traffic-summary');
+    if (!sumEl) return;
+    const thresh = parseFloat(el('traffic-exceed-threshold-gb')?.value) || 20;
+    const freezeEnabled = !!el('auto-freeze-traffic-enabled')?.checked;
+    const action = el('traffic-exceed-action')?.value || 'notify';
+    const hard = parseFloat(el('traffic-exceed-hard-limit-gb')?.value) || 50;
+    const alertEnabled = !!el('traffic-alert-enabled')?.checked;
+    const alertGb = parseFloat(el('traffic-alert-threshold-gb')?.value) || 100;
 
-    const noCheckinEnabled = document.getElementById('auto-freeze-no-checkin-enabled')?.checked;
-    const noCheckinOpts = document.getElementById('no-checkin-freeze-options');
-    if (noCheckinOpts) noCheckinOpts.style.opacity = noCheckinEnabled ? '1' : '0.4';
-
-    const alertEnabled = document.getElementById('traffic-alert-enabled')?.checked;
-    const alertOpts = document.getElementById('traffic-alert-options');
-    if (alertOpts) alertOpts.style.opacity = alertEnabled ? '1' : '0.4';
+    const freezePart = !freezeEnabled
+      ? '不自动冻结用户'
+      : (action === 'freeze' ? ('达到 ' + thresh + ' GB/天立即自动冻结') : ('达到 ' + hard + ' GB/天硬上限自动冻结'));
+    const userAlertPart = alertEnabled
+      ? ('用户单日达 ' + alertGb + ' GB 时 TG 私聊提醒')
+      : '关闭用户单日 TG 私聊预警';
+    sumEl.textContent = '📌 当前策略：单日超 ' + thresh + ' GB 通知管理员 · ' + freezePart + ' · ' + userAlertPart;
   }
 
-  document.getElementById('auto-freeze-traffic-enabled')?.addEventListener('change', updateFreezeOptionsVisibility);
-  document.getElementById('auto-freeze-no-checkin-enabled')?.addEventListener('change', updateFreezeOptionsVisibility);
-  document.getElementById('traffic-alert-enabled')?.addEventListener('change', updateFreezeOptionsVisibility);
+  function updateFreezeOptionsVisibility() {
+    const el = id => document.getElementById(id);
+    const trafficEnabled = !!el('auto-freeze-traffic-enabled')?.checked;
+    const actionSel = el('traffic-exceed-action');
+    const hardInput = el('traffic-exceed-hard-limit-gb');
+    const hardWrap = el('traffic-hard-limit-wrap');
+    const trafficOpts = el('traffic-freeze-options');
+    const isFreezeDirect = (actionSel?.value || 'notify') === 'freeze';
+    if (trafficOpts) trafficOpts.style.opacity = trafficEnabled ? '1' : '0.45';
+    if (actionSel) actionSel.disabled = !trafficEnabled;
+    if (hardInput) hardInput.disabled = !trafficEnabled || isFreezeDirect;
+    if (hardWrap) hardWrap.style.opacity = (!trafficEnabled || isFreezeDirect) ? '0.45' : '1';
+
+    const noCheckinEnabled = !!el('auto-freeze-no-checkin-enabled')?.checked;
+    const noCheckinOpts = el('no-checkin-freeze-options');
+    const daysInput = el('auto-freeze-no-checkin-days');
+    if (noCheckinOpts) noCheckinOpts.style.opacity = noCheckinEnabled ? '1' : '0.45';
+    if (daysInput) daysInput.disabled = !noCheckinEnabled;
+
+    const alertEnabled = !!el('traffic-alert-enabled')?.checked;
+    const alertOpts = el('traffic-alert-options');
+    const alertInput = el('traffic-alert-threshold-gb');
+    if (alertOpts) alertOpts.style.opacity = alertEnabled ? '1' : '0.45';
+    if (alertInput) alertInput.disabled = !alertEnabled;
+
+    const restartEnabled = !!el('auto-restart-xray')?.checked;
+    const restartMax = el('auto-restart-max');
+    if (restartMax) restartMax.disabled = !restartEnabled;
+
+    updateAutomationSummary();
+  }
+
+  [
+    'auto-freeze-traffic-enabled', 'traffic-exceed-action', 'traffic-exceed-threshold-gb',
+    'traffic-exceed-hard-limit-gb', 'auto-freeze-no-checkin-enabled', 'traffic-alert-enabled',
+    'traffic-alert-threshold-gb', 'auto-restart-xray',
+  ].forEach((id) => {
+    const node = document.getElementById(id);
+    if (!node) return;
+    node.addEventListener('change', updateFreezeOptionsVisibility);
+    node.addEventListener('input', updateFreezeOptionsVisibility);
+  });
 
   async function loadAutomationConfig() {
     try {
       const res = await fetch('/admin/api/automation-config', { credentials: 'same-origin' });
       const cfg = await res.json();
+      const el = id => document.getElementById(id);
 
-      // 流量超标开关
-      const trafficToggle = document.getElementById('auto-freeze-traffic-enabled');
-      if (trafficToggle) trafficToggle.checked = cfg.auto_freeze_traffic_enabled === 'true';
+      if (el('auto-freeze-traffic-enabled')) el('auto-freeze-traffic-enabled').checked = cfg.auto_freeze_traffic_enabled === 'true';
+      if (el('traffic-exceed-action') && cfg.traffic_exceed_action) el('traffic-exceed-action').value = cfg.traffic_exceed_action;
+      if (el('traffic-exceed-threshold-gb') && cfg.traffic_exceed_threshold_gb) el('traffic-exceed-threshold-gb').value = cfg.traffic_exceed_threshold_gb;
+      if (el('traffic-exceed-hard-limit-gb') && cfg.traffic_exceed_hard_limit_gb) el('traffic-exceed-hard-limit-gb').value = cfg.traffic_exceed_hard_limit_gb;
 
-      // 流量策略
-      const actionSel = document.getElementById('traffic-exceed-action');
-      if (actionSel && cfg.traffic_exceed_action) actionSel.value = cfg.traffic_exceed_action;
-      const threshEl = document.getElementById('traffic-exceed-threshold-gb');
-      if (threshEl && cfg.traffic_exceed_threshold_gb) threshEl.value = cfg.traffic_exceed_threshold_gb;
-      const hardEl = document.getElementById('traffic-exceed-hard-limit-gb');
-      if (hardEl && cfg.traffic_exceed_hard_limit_gb) hardEl.value = cfg.traffic_exceed_hard_limit_gb;
+      if (el('auto-freeze-no-checkin-enabled')) el('auto-freeze-no-checkin-enabled').checked = cfg.auto_freeze_no_checkin_enabled === 'true';
+      if (el('auto-freeze-no-checkin-days') && cfg.auto_freeze_no_checkin_days) el('auto-freeze-no-checkin-days').value = cfg.auto_freeze_no_checkin_days;
 
-      // 未签到冻结开关 + 天数
-      const noCheckinToggle = document.getElementById('auto-freeze-no-checkin-enabled');
-      if (noCheckinToggle) noCheckinToggle.checked = cfg.auto_freeze_no_checkin_enabled === 'true';
-      const daysEl = document.getElementById('auto-freeze-no-checkin-days');
-      if (daysEl && cfg.auto_freeze_no_checkin_days) daysEl.value = cfg.auto_freeze_no_checkin_days;
+      if (el('traffic-alert-enabled')) el('traffic-alert-enabled').checked = cfg.traffic_alert_enabled === 'true';
+      if (el('traffic-alert-threshold-gb') && cfg.traffic_alert_threshold_gb) el('traffic-alert-threshold-gb').value = cfg.traffic_alert_threshold_gb;
 
-      // 用户流量预警
-      const alertToggle = document.getElementById('traffic-alert-enabled');
-      if (alertToggle) alertToggle.checked = cfg.traffic_alert_enabled === 'true';
-      const alertGbEl = document.getElementById('traffic-alert-threshold-gb');
-      if (alertGbEl && cfg.traffic_alert_threshold_gb) alertGbEl.value = cfg.traffic_alert_threshold_gb;
+      if (el('auto-restart-xray')) el('auto-restart-xray').checked = cfg.auto_restart_xray !== 'false';
+      if (el('auto-restart-max') && cfg.auto_restart_max !== '') el('auto-restart-max').value = cfg.auto_restart_max;
+      if (el('resource-alert-disk') && cfg.resource_alert_disk !== '') el('resource-alert-disk').value = cfg.resource_alert_disk;
+      if (el('resource-alert-mem') && cfg.resource_alert_mem !== '') el('resource-alert-mem').value = cfg.resource_alert_mem;
+      if (el('resource-alert-load') && cfg.resource_alert_load !== '') el('resource-alert-load').value = cfg.resource_alert_load;
+      if (el('resource-alert-cooldown') && cfg.resource_alert_cooldown !== '') el('resource-alert-cooldown').value = cfg.resource_alert_cooldown;
 
       updateFreezeOptionsVisibility();
     } catch (e) { console.error('加载自动化配置失败', e); }
   }
 
   document.getElementById('btn-save-automation')?.addEventListener('click', async () => {
-    const btn = document.getElementById('btn-save-automation');
+    const el = id => document.getElementById(id);
+    const freezeEnabled = !!el('auto-freeze-traffic-enabled')?.checked;
+    const action = el('traffic-exceed-action')?.value || 'notify';
+    const thresh = parseFloat(el('traffic-exceed-threshold-gb')?.value || '20');
+    const hard = parseFloat(el('traffic-exceed-hard-limit-gb')?.value || '50');
+    if (freezeEnabled && action === 'notify' && Number.isFinite(thresh) && Number.isFinite(hard) && hard < thresh) {
+      toast('冻结硬上限不能小于告警阈值', 3000, 'error');
+      return;
+    }
+
+    const btn = el('btn-save-automation');
     const restore = typeof btnLoading === 'function' ? btnLoading(btn, '保存中...') : null;
     try {
       const body = {
-        traffic_exceed_action: document.getElementById('traffic-exceed-action')?.value || 'notify',
-        traffic_exceed_threshold_gb: document.getElementById('traffic-exceed-threshold-gb')?.value || '20',
-        traffic_exceed_hard_limit_gb: document.getElementById('traffic-exceed-hard-limit-gb')?.value || '50',
-        auto_freeze_traffic_enabled: document.getElementById('auto-freeze-traffic-enabled')?.checked ? 'true' : 'false',
-        auto_freeze_no_checkin_enabled: document.getElementById('auto-freeze-no-checkin-enabled')?.checked ? 'true' : 'false',
-        auto_freeze_no_checkin_days: document.getElementById('auto-freeze-no-checkin-days')?.value || '30',
-        traffic_alert_enabled: document.getElementById('traffic-alert-enabled')?.checked ? 'true' : 'false',
-        traffic_alert_threshold_gb: document.getElementById('traffic-alert-threshold-gb')?.value || '100',
+        traffic_exceed_action: action,
+        traffic_exceed_threshold_gb: el('traffic-exceed-threshold-gb')?.value || '20',
+        traffic_exceed_hard_limit_gb: el('traffic-exceed-hard-limit-gb')?.value || '50',
+        auto_freeze_traffic_enabled: freezeEnabled ? 'true' : 'false',
+        auto_freeze_no_checkin_enabled: el('auto-freeze-no-checkin-enabled')?.checked ? 'true' : 'false',
+        auto_freeze_no_checkin_days: el('auto-freeze-no-checkin-days')?.value || '30',
+        traffic_alert_enabled: el('traffic-alert-enabled')?.checked ? 'true' : 'false',
+        traffic_alert_threshold_gb: el('traffic-alert-threshold-gb')?.value || '100',
+        auto_restart_xray: el('auto-restart-xray')?.checked ? 'true' : 'false',
+        auto_restart_max: el('auto-restart-max')?.value || '2',
+        resource_alert_disk: el('resource-alert-disk')?.value || '90',
+        resource_alert_mem: el('resource-alert-mem')?.value || '90',
+        resource_alert_load: el('resource-alert-load')?.value || '2',
+        resource_alert_cooldown: el('resource-alert-cooldown')?.value || '60',
       };
       const res = await fetch('/admin/api/automation-config', {
         method: 'POST', credentials: 'same-origin',

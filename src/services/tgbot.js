@@ -6,6 +6,10 @@ const { formatBytes } = require('../utils/formatBytes');
 const { getGroupLabel } = require('../utils/userGroup');
 const { getRegionEmoji } = require('../utils/regions');
 const { getTzDateParts, shiftIsoDate, today, weekKey } = require('../utils/tgGame');
+const { formatDateTimeInTimeZone } = require('../utils/time');
+const { buildOnlineAgentSet } = require('../utils/agentMap');
+const { getOnlineCache } = require('./health');
+const agentWs = require('./agent-ws');
 const farm = require('./farm');
 const fortune = require('./fortune');
 
@@ -30,6 +34,7 @@ const MY_ACTIONS = {
   nodes: 'tg:my:nodes',
   sub: 'tg:my:sub',
   admin: 'tg:my:admin',
+  adminRefresh: 'tg:my:admin_refresh',
 };
 
 function getNodeEmoji(name) {
@@ -113,7 +118,7 @@ function normalizeNodeName(name) {
 function sendWelcome(msg, bound = !!getUserByTgId(getActorId(msg))) {
   const user = bound ? getUserByTgId(getActorId(msg)) : null;
   const base = bound
-    ? '🍑 欢迎来到大姨子的诱惑！\n\n每天来逛逛，签到领种子、农场收流量：\n📌 签到 — 每日领取农场种子\n🌾 农场 — 种下种子，成熟收获流量\n🎋 求签 — 每月一签，剩余流量最高翻倍\n👤 我的 — 查看个人信息与流量\n🔗 订阅 — 获取你的订阅链接'
+    ? '🍑 欢迎来到大姨子的诱惑！\n\n每天来逛逛，签到领种子、农场收流量：\n📌 签到 — 每日领取农场种子\n🌾 农场 — 种下种子，成熟收获流量\n🎋 求签 — 每月一签，剩余流量最高翻倍（单月封顶额外获取 1 TB 流量）\n👤 我的 — 查看个人信息与流量\n🔗 订阅 — 获取你的订阅链接'
     : '🍑 欢迎来到大姨子的诱惑！\n\n先完成账号绑定，即可开始签到领种子、农场种菜收流量、每月求签翻倍。';
   const hint = bound
     ? '\n\n💡 点击左下角菜单，或直接发送 /checkin、/farm、/fortune 开始～'
@@ -122,18 +127,28 @@ function sendWelcome(msg, bound = !!getUserByTgId(getActorId(msg))) {
   return bot.sendMessage(msg.chat.id, `${base}${hint}${adminHint}`, clearKeyboardOptions());
 }
 
+function escapeTgHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 function getAdminDailyStats() {
   const d = db.getDb();
   const day = today();
+  const yesterday = shiftIsoDate(day, -1);
+  const monthPrefix = day.slice(0, 7);
+  const monthStart = `${monthPrefix}-01`;
 
-  // 签到人数 + 当日发放种子数（种子=地块数，按用户组映射）
+  // 签到人数 + 按当前农场规则（普通=1, VIP=2, SVIP=3, SSVIP=4）计算的理论发放上限
   const checkin = d.prepare(`
     SELECT
       COUNT(*) AS users,
       COALESCE(SUM(
         CASE
-          WHEN u.trust_level >= 3 THEN 6
-          WHEN u.trust_level >= 2 THEN 4
+          WHEN u.trust_level >= 3 THEN 4
+          WHEN u.trust_level >= 2 THEN 3
           WHEN u.trust_level >= 1 THEN 2
           ELSE 1
         END
@@ -143,44 +158,174 @@ function getAdminDailyStats() {
     WHERE c.date = ?
   `).get(day);
 
-  // 注册用户（总数 + 今日新增，created_at 为 UTC，按 +8 小时换算到 Asia/Shanghai 自然日）
-  const totalUsers = d.prepare('SELECT COUNT(*) AS c FROM users').get().c;
-  const newUsers = d.prepare("SELECT COUNT(*) AS c FROM users WHERE date(created_at, '+8 hours') = ?").get(day).c;
+  // 注册用户及账号状态（created_at 为 UTC，按 +8 小时换算到 Asia/Shanghai 自然日）
+  const userAgg = d.prepare(`
+    SELECT
+      COUNT(*) AS totalUsers,
+      COALESCE(SUM(CASE WHEN date(created_at, '+8 hours') = ? THEN 1 ELSE 0 END), 0) AS newUsers,
+      COALESCE(SUM(CASE WHEN telegram_id IS NOT NULL AND telegram_id != '' THEN 1 ELSE 0 END), 0) AS bindUsers,
+      COALESCE(SUM(CASE WHEN COALESCE(is_blocked, 0) = 1 THEN 1 ELSE 0 END), 0) AS blockedUsers,
+      COALESCE(SUM(CASE WHEN COALESCE(is_blocked, 0) = 0 AND COALESCE(is_frozen, 0) = 1 THEN 1 ELSE 0 END), 0) AS frozenUsers
+    FROM users
+  `).get(day);
+  const totalUsers = Number(userAgg?.totalUsers || 0);
+  const blockedUsers = Number(userAgg?.blockedUsers || 0);
+  const frozenUsers = Number(userAgg?.frozenUsers || 0);
+  const activeUsers = Math.max(0, totalUsers - blockedUsers - frozenUsers);
 
-  // TG 绑定人数
-  const bind = d.prepare("SELECT COUNT(*) AS users FROM users WHERE telegram_id IS NOT NULL AND telegram_id != ''").get();
+  // 节点与实时在线（沿用后台节点在线人数去重逻辑）
+  let allNodes = [];
+  try { allNodes = db.getAllNodes() || []; } catch (_) {}
+  const totalNodes = allNodes.length;
+  const onlineNodes = allNodes.filter((n) => n.is_active).length;
+  const offlineNodeNames = allNodes.filter((n) => !n.is_active).map((n) => n.name || `#${n.id}`);
 
-  // 整站流量（今日 + 累计）
+  let onlineUsers = 0;
+  let agentOnlineCount = 0;
+  try {
+    const onlineAgents = buildOnlineAgentSet(agentWs.getConnectedAgents(), allNodes);
+    agentOnlineCount = onlineAgents.size;
+    const onlineCache = getOnlineCache();
+    const nodeUsersMap = onlineCache?.full?.nodeUsers;
+    if (nodeUsersMap instanceof Map) {
+      const activeSet = new Set();
+      for (const n of allNodes) {
+        if (!n.is_active) continue;
+        const setOnNode = nodeUsersMap.get(Number(n.id));
+        if (setOnNode) {
+          for (const uid of setOnNode) activeSet.add(Number(uid));
+        }
+      }
+      onlineUsers = activeSet.size;
+    } else {
+      onlineUsers = Number(onlineCache?.summary?.online || 0);
+    }
+  } catch (_) {}
+
+  // 整站流量（今日 / 昨日 / 本月 / 累计）
   const todayT = db.getTodayTraffic() || { total_up: 0, total_down: 0 };
   const globalT = db.getGlobalTraffic() || { total_up: 0, total_down: 0 };
+  const yestT = d.prepare('SELECT COALESCE(SUM(uplink), 0) AS up, COALESCE(SUM(downlink), 0) AS down FROM traffic_daily WHERE date = ?').get(yesterday);
+  const monthT = d.prepare('SELECT COALESCE(SUM(uplink), 0) AS up, COALESCE(SUM(downlink), 0) AS down FROM traffic_daily WHERE date >= ? AND date <= ?').get(monthStart, day);
+
+  // 小游戏活跃（本月灵签 + 今日偷菜）
+  let monthFortuneDraws = 0;
+  let monthFortuneBonusBytes = 0;
+  try {
+    const fr = d.prepare('SELECT COUNT(*) AS c, COALESCE(SUM(bonus_bytes), 0) AS b FROM tg_fortune_draws WHERE month = ?').get(monthPrefix);
+    monthFortuneDraws = Number(fr?.c || 0);
+    monthFortuneBonusBytes = Number(fr?.b || 0);
+  } catch (_) {}
+
+  let todaySteals = 0;
+  try {
+    const sr = d.prepare('SELECT COUNT(*) AS c FROM tg_farm_steals WHERE day = ?').get(day);
+    todaySteals = Number(sr?.c || 0);
+  } catch (_) {}
 
   return {
     day,
+    updatedAt: formatDateTimeInTimeZone(new Date(), 'Asia/Shanghai', true) || day,
+    totalNodes,
+    onlineNodes,
+    offlineNodeNames,
+    agentOnlineCount,
+    onlineUsers,
     totalUsers,
-    newUsers,
-    bindUsers: bind?.users || 0,
-    checkinUsers: checkin?.users || 0,
-    checkinSeeds: checkin?.seeds || 0,
+    newUsers: Number(userAgg?.newUsers || 0),
+    bindUsers: Number(userAgg?.bindUsers || 0),
+    activeUsers,
+    frozenUsers,
+    blockedUsers,
+    checkinUsers: Number(checkin?.users || 0),
+    checkinSeeds: Number(checkin?.seeds || 0),
+    monthFortuneDraws,
+    monthFortuneBonusBytes,
+    todaySteals,
     todayTrafficBytes: (todayT.total_up || 0) + (todayT.total_down || 0),
+    yesterdayTrafficBytes: (yestT?.up || 0) + (yestT?.down || 0),
+    monthTrafficBytes: (monthT?.up || 0) + (monthT?.down || 0),
     globalTrafficBytes: (globalT.total_up || 0) + (globalT.total_down || 0),
   };
 }
 
-function handleAdminStats(msg) {
+function formatAdminStatsMessage(stats) {
+  let nodeLine;
+  if (stats.totalNodes === 0) {
+    nodeLine = '暂无节点';
+  } else if (stats.onlineNodes === stats.totalNodes) {
+    nodeLine = `🟢 ${stats.onlineNodes} / ${stats.totalNodes} 全部在线`;
+  } else {
+    const preview = stats.offlineNodeNames.slice(0, 5).map(escapeTgHtml).join('、');
+    const extra = stats.offlineNodeNames.length > 5 ? ` 等${stats.offlineNodeNames.length}台` : '';
+    nodeLine = `⚠️ ${stats.onlineNodes} / ${stats.totalNodes} 在线（🔴 ${preview}${extra}）`;
+  }
+
+  const text =
+    `🛠 <b>管理总览</b>
+` +
+    `🕒 ${escapeTgHtml(stats.updatedAt)}（北京）
+
+` +
+    `<b>📡 节点与实时在线</b>
+` +
+    `• 节点状态：${nodeLine}
+` +
+    `• 实时在线用户：<b>${stats.onlineUsers}</b> 人（Agent ${stats.agentOnlineCount}/${stats.totalNodes}）
+
+` +
+    `<b>👥 用户与互动</b>
+` +
+    `• 注册用户：${stats.totalUsers} 人（今日 +${stats.newUsers} · TG 绑定 ${stats.bindUsers}）
+` +
+    `• 账号状态：正常 ${stats.activeUsers} · 冻结 ${stats.frozenUsers} · 封禁 ${stats.blockedUsers}
+` +
+    `• 今日签到：${stats.checkinUsers} 人（理论发放上限 ${stats.checkinSeeds} 颗种子）
+` +
+    `• 本月灵签：${stats.monthFortuneDraws} 次（+${formatBytes(stats.monthFortuneBonusBytes)}）· 今日偷菜 ${stats.todaySteals} 次
+
+` +
+    `<b>📊 流量概览</b>
+` +
+    `• 今日整站：<b>${formatBytes(stats.todayTrafficBytes)}</b>（昨日 ${formatBytes(stats.yesterdayTrafficBytes)}）
+` +
+    `• 本月累计：${formatBytes(stats.monthTrafficBytes)}
+` +
+    `• 历史总计：${formatBytes(stats.globalTrafficBytes)}`;
+
+  const reply_markup = {
+    inline_keyboard: [[
+      { text: '🔄 刷新数据', callback_data: MY_ACTIONS.adminRefresh },
+      { text: '🖥 打开管理后台', url: `${getPanelUrl()}/admin` },
+    ]],
+  };
+  return { text, reply_markup };
+}
+
+async function handleAdminStats(msg, { edit = false } = {}) {
   const user = getUserByTgId(getActorId(msg));
   if (!user) return sendBindPrompt(msg);
   if (!isAdminUser(user)) return bot.sendMessage(msg.chat.id, '⛔ 仅管理员可查看这个入口', chatOptions(msg));
 
   const stats = getAdminDailyStats();
+  const { text, reply_markup } = formatAdminStatsMessage(stats);
+  if (edit && msg.message_id) {
+    try {
+      return await bot.editMessageText(text, {
+        chat_id: msg.chat.id,
+        message_id: msg.message_id,
+        parse_mode: 'HTML',
+        reply_markup,
+      });
+    } catch (err) {
+      if (String(err?.message || '').includes('message is not modified')) return null;
+      throw err;
+    }
+  }
   return bot.sendMessage(
     msg.chat.id,
-    `🛠 <b>管理总览</b>\n📅 日期：${stats.day}\n\n` +
-    `👥 注册用户：${stats.totalUsers} 人（今日 +${stats.newUsers}）\n` +
-    `🔗 TG 已绑定：${stats.bindUsers} 人\n` +
-    `📌 今日签到：${stats.checkinUsers} 人 · 发放 ${stats.checkinSeeds} 颗种子\n\n` +
-    `🌐 今日整站流量：${formatBytes(stats.todayTrafficBytes)}\n` +
-    `📦 累计整站流量：${formatBytes(stats.globalTrafficBytes)}`,
-    chatOptions(msg, { parse_mode: 'HTML' })
+    text,
+    chatOptions(msg, { parse_mode: 'HTML', reply_markup })
   );
 }
 
@@ -419,7 +564,7 @@ if (!TOKEN) {
     generateBindToken,
     getBotUsername,
     probeAndUnbindBlockers: async () => ({ checked: 0, blocked: 0 }),
-    _test: { today, weekKey, shiftIsoDate, countCurrentStreak, getTzDateParts },
+    _test: { today, weekKey, shiftIsoDate, countCurrentStreak, getTzDateParts, getAdminDailyStats, formatAdminStatsMessage, handleAdminStats },
   };
   return;
 }
@@ -451,6 +596,7 @@ bot.processUpdate = function (update) {
 // 绑定 TG 后发放注册赠送流量（防刷账本控制，同身份/同 TG 仅发放一次），并触发节点同步；返回提示文案后缀
 
 function _afterTgBindGrant(userId) {
+  try { db.addAuditLog(userId, 'tg_bind', '绑定 TG', 'tg_bind'); } catch (_) {}
   try {
     const res = db.grantTgBindGift(userId);
     if (res && res.granted) {
@@ -577,7 +723,7 @@ function handleFortune(msg) {
   const trafficBlock = rec.beforeRemainingBytes < 0
     ? `💧 当前剩余流量：<b>∞ (无限流量)</b>`
     : `💧 求签前剩余：<b>${formatBytes(rec.beforeRemainingBytes)}</b>\n` +
-      `🎁 灵签加成 (${rec.rateLabel})：<b>+${formatBytes(rec.bonusBytes)}</b>\n` +
+      `🎁 灵签额外加成 (${rec.rateLabel}${rec.capped ? ' · 已达单月额外 1 TB 上限' : ''})：<b>+${formatBytes(rec.bonusBytes)}</b>\n` +
       `✨ 求签后剩余：<b>${formatBytes(rec.afterRemainingBytes)}</b>`;
 
   const footer = res.alreadyDrawn
@@ -607,6 +753,7 @@ bot.on('callback_query', async (query) => {
     else if (data === MY_ACTIONS.nodes) await handleNodes(msg);
     else if (data === MY_ACTIONS.sub) await handleSub(msg);
     else if (data === MY_ACTIONS.admin) await handleAdminStats(msg);
+    else if (data === MY_ACTIONS.adminRefresh) await handleAdminStats(msg, { edit: true });
     await bot.answerCallbackQuery(query.id);
   } catch (err) {
     await bot.answerCallbackQuery(query.id, { text: '操作失败，请稍后重试' }).catch(() => {});
@@ -643,7 +790,7 @@ function init() {
       { command: 'start', description: '打开机器人菜单' },
       { command: 'checkin', description: '每日签到领种子' },
       { command: 'farm', description: '农场种菜收流量' },
-      { command: 'fortune', description: '每月求签翻倍流量' },
+      { command: 'fortune', description: '每月求签加流量（单月封顶额外获取 1 TB 流量）' },
       { command: 'me', description: '查看个人信息' },
       { command: 'sub', description: '获取订阅链接' },
       { command: 'traffic', description: '近7天流量' },

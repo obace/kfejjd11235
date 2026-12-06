@@ -114,6 +114,7 @@ router.get('/api/stats', requireAuth, userApiLimiter, (req, res) => {
   res.json(getPanelSummary(req.user).stats);
 });
 
+router.resolveVisibleOnlineSummary = resolveVisibleOnlineSummary;
 module.exports = router;
 module.exports._test = {
   resolveVisibleOnlineSummary,

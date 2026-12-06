@@ -33,6 +33,10 @@ function logSubRateLimited(req) {
       clientType: '',
       httpStatus: 429,
     });
+    if (user) {
+      const { notify } = require('../services/notify');
+      notify.userSubGuardAlert?.(user, 'ip_rate_limited')?.catch?.(() => {});
+    }
   } catch (err) {
     logger.debug({
       err,

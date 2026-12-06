@@ -59,9 +59,9 @@
 
     <!-- 流量概览 -->
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-      <div class="glass rounded-2xl p-4 stat-card" style="--accent-color:#f43f5e">
+      <div class="glass rounded-2xl p-4 stat-card" style="--accent-color:#f43f5e" title="最近 3 分钟内产生有效流量的去重在线用户数">
         <p class="text-gray-500 text-xs mb-1">节点在线用户</p>
-        <p class="text-rose-400 text-lg font-bold" id="online-count">0 人</p>
+        <p class="text-rose-400 text-lg font-bold" id="online-count"><%= typeof initialOnlineCount !== 'undefined' ? initialOnlineCount : 0 %> 人</p>
       </div>
       <div class="glass rounded-2xl p-4 stat-card" style="--accent-color:#8b5cf6">
         <p class="text-gray-500 text-xs mb-1">全站已用</p>

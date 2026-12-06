@@ -91,6 +91,9 @@ function enforceUaAutoReset(user, ua, clientIP) {
   try {
     notify.ops(`⚠️ <b>订阅与 UUID 已自动重置</b>\n用户: ${user.username}\n原因: 24h 内 UA 数超限 (${uaCount}/${limit})\nUUID: ${rotatedUuidCount}\nIP: ${clientIP}`);
   } catch (_) {}
+  try {
+    notify.userSubGuardAlert?.(user, 'token_auto_reset_ua')?.catch?.(() => {});
+  } catch (_) {}
   try { emitSyncAll(); } catch (_) {}
 
   return {
@@ -181,7 +184,15 @@ function handleSubscription(cfg) {
     const cacheKey = `${cfg.cachePrefix}${token}:${clientType}`;
     const guard = applySubGuards(token, ua, clientIP);
     if (!guard.ok) {
-      logSubAccessEventSafe({ ...eventBase, userId: resolveSubUserIdByToken(token), result: 'deny', reason: guard.reason || 'guard_blocked', httpStatus: guard.status || 429 });
+      const guardUser = guard.status === 429 && typeof db.getUserBySubToken === 'function'
+        ? db.getUserBySubToken(token)
+        : null;
+      logSubAccessEventSafe({ ...eventBase, userId: guardUser?.id || resolveSubUserIdByToken(token), result: 'deny', reason: guard.reason || 'guard_blocked', httpStatus: guard.status || 429 });
+      if (guard.status === 429 && guardUser) {
+        try {
+          notify.userSubGuardAlert?.(guardUser, guard.reason || 'token_rate_limited')?.catch?.(() => {});
+        } catch (_) {}
+      }
       return res.status(guard.status).type('text').send(guard.message);
     }
 
@@ -289,8 +300,6 @@ function handleSubscription(cfg) {
       statusNotice = '❄️ 账号已冻结暂停连接，请登录面板查看状态';
     }
 
-    db.addAuditLog(user.id, cfg.auditAction, `${cfg.auditLabel} [${clientType}] IP: ${clientIP}`, clientIP);
-
 
     // 0 额度用户坚决不返回任何节点；已冻结/超额的老用户保留节点列表由节点端阻断
     const finalNodes = hasZeroQuota ? [] : nodes;
@@ -324,8 +333,6 @@ router.get('/sub/:token', subLimiter, handleSubscription({
   cachePrefix: '',
   nodeFilter: n => n.protocol !== 'ss' && n.protocol !== 'hy2',
   uuidField: 'uuid',
-  auditAction: 'sub_fetch',
-  auditLabel: '订阅拉取',
   panelSuffix: '',
   generators: {
     clash: (nodes) => generateClashSubForUser(nodes),
@@ -340,8 +347,6 @@ router.get('/sub6/:token', subLimiter, handleSubscription({
   cachePrefix: 'v6:',
   nodeFilter: n => n.ip_version === 6 && n.protocol === 'ss',
   uuidField: 'userPassword',
-  auditAction: 'sub6_fetch',
-  auditLabel: 'IPv6订阅拉取',
   panelSuffix: '-IPv6',
   generators: {
     clash: (nodes, info) => generateClashSsSub(nodes, info),
@@ -356,8 +361,6 @@ router.get('/subhy2/:token', subLimiter, handleSubscription({
   cachePrefix: 'hy2:',
   nodeFilter: n => n.protocol === 'hy2',
   uuidField: 'userPassword',
-  auditAction: 'subhy2_fetch',
-  auditLabel: 'Hy2订阅拉取',
   panelSuffix: '-Hy2',
   generators: {
     clash: (nodes) => generateClashHy2Sub(nodes),
@@ -372,8 +375,6 @@ router.get('/suball/:token', subLimiter, handleSubscription({
   cachePrefix: 'all:',
   nodeFilter: n => n.protocol !== 'ss',
   uuidField: 'uuid',
-  auditAction: 'suball_fetch',
-  auditLabel: '组合订阅拉取',
   panelSuffix: '-All',
   generators: {
     clash: (nodes) => {

@@ -1,6 +1,59 @@
 const db = require('./database');
 const logger = require('./logger');
-const { formatDateTimeInTimeZone } = require('../utils/time');
+const { formatDateTimeInTimeZone, toSqlUtc } = require('../utils/time');
+
+const SUB_GUARD_NOTIFY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const SUB_GUARD_NOTIFY_CACHE_MAX = 10000;
+const _subGuardNotifyCache = new Map();
+
+function trimSubGuardCache(now = Date.now()) {
+  for (const [k, ts] of _subGuardNotifyCache) {
+    if (now - ts >= SUB_GUARD_NOTIFY_WINDOW_MS) _subGuardNotifyCache.delete(k);
+  }
+  if (_subGuardNotifyCache.size <= SUB_GUARD_NOTIFY_CACHE_MAX) return;
+  const sorted = [..._subGuardNotifyCache.entries()].sort((a, b) => a[1] - b[1]);
+  const removeCount = _subGuardNotifyCache.size - SUB_GUARD_NOTIFY_CACHE_MAX;
+  for (let i = 0; i < removeCount; i++) _subGuardNotifyCache.delete(sorted[i][0]);
+}
+
+function getSubGuardSettingsSnapshot() {
+  const s = (k, def) => {
+    try { return db.getSetting(k) ?? def; } catch (_) { return def; }
+  };
+  const mode = String(s('guard_mode', 'off') || 'off');
+  const winSec = Math.max(1, Math.round((parseInt(s('guard_token_window_ms', '60000'), 10) || 60000) / 1000));
+  const maxReq = Math.max(1, parseInt(s('guard_token_max_req', '20'), 10) || 20);
+  const banMin = Math.max(1, Math.round((parseInt(s('guard_token_ban_ms', '900000'), 10) || 900000) / 60000));
+  const autoReset = Math.max(0, parseInt(s('guard_auto_reset_ua_24h_limit', '0'), 10) || 0);
+  return { mode, winSec, maxReq, banMin, autoReset };
+}
+
+function buildSubGuardRuleLines(snapshot = getSubGuardSettingsSnapshot()) {
+  const { mode, winSec, maxReq, banMin, autoReset } = snapshot;
+  const modeText = mode === 'enforce'
+    ? '拦截非代理软件请求'
+    : (mode === 'observe' ? '仅记录未知客户端（不拦截）' : '不拦截客户端类型');
+  const rateText = (winSec === 60 ? '每分钟' : ('每 ' + winSec + ' 秒')) + '最多拉取 ' + maxReq + ' 次（超限临时封 ' + banMin + ' 分钟）';
+  const resetText = autoReset > 0
+    ? ('24h 内出现第 ' + (autoReset + 1) + ' 个客户端自动重置订阅和 UUID')
+    : '24h 不自动重置订阅';
+  return [modeText, rateText, resetText];
+}
+
+function formatSubGuardTriggerReason(reasonKey, snapshot = getSubGuardSettingsSnapshot()) {
+  const { banMin } = snapshot;
+  switch (reasonKey) {
+    case 'token_auto_reset_ua':
+      return '在 24 小时内使用客户端数量超出上限，原订阅链接及节点凭据已自动重置';
+    case 'token_abuse_detected':
+      return '短时间内存在高频切换行为，已触发临时保护（约 ' + banMin + ' 分钟后自动恢复）';
+    case 'token_rate_limited':
+    case 'ip_rate_limited':
+    case 'token_temporarily_blocked':
+    default:
+      return '短时间内拉取频率过高，已触发临时限流保护（约 ' + banMin + ' 分钟后自动恢复）';
+  }
+}
 
 function nowShanghaiText() {
   return formatDateTimeInTimeZone(new Date(), 'Asia/Shanghai', true);
@@ -151,7 +204,76 @@ const notify = {
       + `💡 <b>如何保留账号？</b>\n`
       + `无需繁琐操作，直接在此处回复发送：<code>/checkin</code> 即可立即完成签到并重置保活周期！`;
     return await sendToUser(user.telegram_id, text);
+  },
+  // 订阅风控触发通知（仅 429 与 24h 多客户端重置，24h 内全账号最多通知 1 次，不暴露用户名/IP/UA）
+  async userSubGuardAlert(user, reasonKey, opts = {}) {
+    if (!user || !user.id || !user.telegram_id || user.is_blocked) return false;
+    try {
+      if (db.getSetting('guard_notify_user_tg') === 'false') return false;
+      const botToken = process.env.TG_BOT_TOKEN || db.getSetting('tg_bot_token');
+      if (!botToken) return false;
+    } catch (_) {
+      return false;
+    }
+
+    const now = Number.isFinite(opts.now) ? opts.now : Date.now();
+    const cacheKey = String(user.id);
+    const cachedAt = _subGuardNotifyCache.get(cacheKey);
+    if (cachedAt && now - cachedAt < SUB_GUARD_NOTIFY_WINDOW_MS) {
+      return false;
+    }
+
+    // 跨重启持久化兜底检查（若真实 DB 存在 audit_log）
+    try {
+      const d = typeof db.getDb === 'function' ? db.getDb() : null;
+      if (d) {
+        const cutoffSql = toSqlUtc(new Date(now - SUB_GUARD_NOTIFY_WINDOW_MS));
+        const recent = d.prepare(
+          "SELECT 1 FROM audit_log WHERE user_id = ? AND action = 'sub_guard_user_tg_notify' AND created_at >= ? LIMIT 1"
+        ).get(user.id, cutoffSql);
+        if (recent) {
+          _subGuardNotifyCache.set(cacheKey, now);
+          trimSubGuardCache(now);
+          return false;
+        }
+      }
+    } catch (_) { /* 单元测试或无 audit_log 时忽略 */ }
+
+    // 并发重入前先行占位，防止同秒多次 429 连发多条私聊
+    _subGuardNotifyCache.set(cacheKey, now);
+    trimSubGuardCache(now);
+
+    const snapshot = getSubGuardSettingsSnapshot();
+    const triggerReason = formatSubGuardTriggerReason(reasonKey, snapshot);
+    const ruleLines = buildSubGuardRuleLines(snapshot);
+
+    const text =
+      '🛡️ <b>订阅安全风控提醒</b>\n\n' +
+      '系统检测到您的订阅<b>' + escTg(triggerReason) + '</b>，当前请求已被安全策略保护性处理。\n\n' +
+      '<blockquote>📌 <b>当前系统规则</b>\n' + ruleLines.map((l) => '• ' + escTg(l)).join('\n') + '</blockquote>\n\n' +
+      '💡 <b>处理建议</b>\n' +
+      '<b>1.</b> 若为本人操作，请降低客户端自动更新频率，勿用浏览器直接打开，避免多设备短时频繁切换。\n' +
+      '<b>2.</b> 若已触发自动重置，请前往网站后台重新复制最新订阅地址导入。\n' +
+      '<b>3.</b> 若怀疑链接泄露或非本人操作，请立即登录网站后台手动点击「<b>重置订阅</b>」，使旧链接失效。\n\n' +
+      '<b>为避免打扰，24 小时内订阅风控只通知一次。</b>';
+
+    const ok = await sendToUser(user.telegram_id, text);
+    if (ok) {
+      try {
+        db.addAuditLog?.(user.id, 'sub_guard_user_tg_notify', '已私聊发送订阅风控提醒: ' + reasonKey, 'system');
+      } catch (_) {}
+    }
+    return ok;
   }
 };
 
-module.exports = { send, sendToUser, notify };
+module.exports = {
+  send,
+  sendToUser,
+  notify,
+  _test: {
+    _subGuardNotifyCache,
+    buildSubGuardRuleLines,
+    formatSubGuardTriggerReason,
+  },
+};

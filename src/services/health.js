@@ -13,12 +13,21 @@ const _xrayRestartCount = new Map();
 // 资源告警去重缓存：`${nodeId}_${type}` → 上次告警时间戳
 const _resourceAlertCache = new Map();
 // 用户并发多节点观察（仅记录，不自动封禁）
+function parseEnvNonNegInt(raw, fallback) {
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = parseInt(raw, 10);
+  return Number.isFinite(parsed) ? Math.max(0, parsed) : fallback;
+}
 const _userConcurrentUsage = new Map();
-const USER_MULTI_NODE_WINDOW_MS = Math.max(10000, parseInt(process.env.USER_MULTI_NODE_WINDOW_MS || '60000', 10) || 60000);
+const USER_MULTI_NODE_WINDOW_MS = Math.max(10000, parseInt(process.env.USER_MULTI_NODE_WINDOW_MS || '120000', 10) || 120000);
 const USER_MULTI_NODE_MIN_NODES = Math.max(2, parseInt(process.env.USER_MULTI_NODE_MIN_NODES || '3', 10) || 3);
 const USER_MULTI_NODE_ALERT_COOLDOWN_MS = Math.max(60000, parseInt(process.env.USER_MULTI_NODE_ALERT_COOLDOWN_MS || '600000', 10) || 600000);
 const USER_MULTI_NODE_MAX_USERS = Math.max(1000, parseInt(process.env.USER_MULTI_NODE_MAX_USERS || '50000', 10) || 50000);
-const USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES = Math.max(0, parseInt(process.env.USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES || '524288000', 10) || 524288000);
+// 每台并发物理机在窗口内的最小有效流量（默认 2MB，过滤测速/小包分流）
+const USER_MULTI_NODE_PER_HOST_MIN_BYTES = parseEnvNonNegInt(process.env.USER_MULTI_NODE_PER_HOST_MIN_BYTES, 2097152);
+// 达标并发物理机在窗口内的总流量门槛（默认 50MB）
+const USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES = parseEnvNonNegInt(process.env.USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES, 52428800);
+const USER_MULTI_NODE_BUCKET_MS = 10000;
 const RESOURCE_ALERT_SETTINGS_TTL_MS = Math.max(10000, parseInt(process.env.RESOURCE_ALERT_SETTINGS_TTL_MS || '30000', 10) || 30000);
 const TRAFFIC_EXCEED_SETTINGS_TTL_MS = Math.max(10000, parseInt(process.env.TRAFFIC_EXCEED_SETTINGS_TTL_MS || '30000', 10) || 30000);
 const AUTO_RESTART_SETTINGS_TTL_MS = Math.max(10000, parseInt(process.env.AUTO_RESTART_SETTINGS_TTL_MS || '30000', 10) || 30000);
@@ -42,11 +51,18 @@ function checkPort(host, port, timeout = 5000) {
 
 // 在线用户共享缓存
 const ONLINE_CACHE_TTL_MS = Math.max(15000, parseInt(process.env.ONLINE_CACHE_TTL_MS || '120000', 10) || 120000);
-// 在线用户滑动窗口：用户在此时间内有过流量就算在线
-const ONLINE_USER_WINDOW_MS = Math.max(30000, parseInt(process.env.ONLINE_USER_WINDOW_MS || '300000', 10) || 300000);
+// 在线用户滑动窗口：默认 3 分钟内累计有效流量达到 32KB 才计为在线（过滤客户端自动测速探测流量）
+const ONLINE_USER_WINDOW_MS = Math.max(30000, parseInt(process.env.ONLINE_USER_WINDOW_MS || '180000', 10) || 180000);
+const ONLINE_USER_MIN_BYTES = Math.max(0, (() => {
+  const raw = process.env.ONLINE_USER_MIN_BYTES;
+  if (raw === undefined || raw === '') return 32768;
+  const parsed = parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : 32768;
+})());
+const ONLINE_USER_BUCKET_MS = 10000;
 const _onlineCache = { full: null, summary: null, ts: 0 };
-// 每个节点的用户最后活跃时间: nodeId -> Map<userId, timestamp>
-const _nodeUserLastSeen = new Map();
+// 每个节点的用户窗口流量分桶: nodeId -> Map<userId, Array<{ slot: number, bytes: number }>>
+const _nodeUserTrafficWindow = new Map();
 const NODE_SNAPSHOT_TTL_MS = Math.max(3000, parseInt(process.env.NODE_SNAPSHOT_TTL_MS || '5000', 10) || 5000);
 const _nodeSnapshotCache = { ts: 0, nodes: [], byId: new Map(), byHost: new Map() };
 const _resourceAlertSettingsCache = { ts: 0, value: null };
@@ -124,6 +140,15 @@ function getTrafficExceedSettings() {
   _trafficExceedSettingsCache.ts = now;
   _trafficExceedSettingsCache.value = value;
   return value;
+}
+
+function invalidateAutomationSettingsCache() {
+  _resourceAlertSettingsCache.ts = 0;
+  _resourceAlertSettingsCache.value = null;
+  _trafficExceedSettingsCache.ts = 0;
+  _trafficExceedSettingsCache.value = null;
+  _autoRestartSettingsCache.ts = 0;
+  _autoRestartSettingsCache.value = null;
 }
 
 function getAutoRestartSettings() {
@@ -230,6 +255,7 @@ function ensureOnlineCacheFull(now) {
   if (!_onlineCache.full || now - _onlineCache.ts > ONLINE_CACHE_TTL_MS) {
     _onlineCache.full = { total: 0, users: [], nodes: [], nodeUsers: new Map(), nodeUpdatedAt: new Map() };
     _onlineCache.ts = now;
+    _nodeUserTrafficWindow.clear();
   }
   return _onlineCache.full;
 }
@@ -238,6 +264,7 @@ function getOnlineCache() {
   const now = Date.now();
   if (_onlineCache.summary && now - _onlineCache.ts > ONLINE_CACHE_TTL_MS) {
     _onlineCache.summary = { online: 0, nodes: _onlineCache.summary.nodes || 0 };
+    _nodeUserTrafficWindow.clear();
     if (_onlineCache.full?.nodes) {
       for (const n of _onlineCache.full.nodes) n.count = 0;
       _onlineCache.full.total = 0;
@@ -333,14 +360,45 @@ function pruneStaleOnlineNodeEntries(cache, now) {
   }
 }
 
+function appendTrafficBucket(buckets, slot, bytes) {
+  const last = buckets[buckets.length - 1];
+  if (last && last.slot === slot) {
+    last.bytes += bytes;
+  } else {
+    buckets.push({ slot, bytes });
+  }
+}
+
+function pruneAndSumTrafficBuckets(buckets, minSlot) {
+  let firstValid = 0;
+  while (firstValid < buckets.length && buckets[firstValid].slot < minSlot) {
+    firstValid++;
+  }
+  if (firstValid > 0) {
+    buckets.splice(0, firstValid);
+  }
+  let total = 0;
+  for (let i = 0; i < buckets.length; i++) {
+    total += buckets[i].bytes;
+  }
+  return total;
+}
+
 function cleanupConcurrentNodeState(now) {
+  const minSlot = Math.floor((now - USER_MULTI_NODE_WINDOW_MS) / USER_MULTI_NODE_BUCKET_MS);
+  const idleRetainMs = Math.max(USER_MULTI_NODE_WINDOW_MS, USER_MULTI_NODE_ALERT_COOLDOWN_MS);
   for (const [userId, state] of _userConcurrentUsage) {
     const map = state.hosts || state.nodes;
     if (!map) { _userConcurrentUsage.delete(userId); continue; }
     for (const [key, entry] of map) {
-      if (now - entry.ts > USER_MULTI_NODE_WINDOW_MS) map.delete(key);
+      if (Array.isArray(entry.buckets)) {
+        pruneAndSumTrafficBuckets(entry.buckets, minSlot);
+        if (entry.buckets.length === 0) map.delete(key);
+      } else if (now - (entry.ts || 0) > USER_MULTI_NODE_WINDOW_MS) {
+        map.delete(key);
+      }
     }
-    if (map.size === 0 && now - (state.updatedAt || 0) > USER_MULTI_NODE_WINDOW_MS) {
+    if (map.size === 0 && now - (state.updatedAt || 0) > idleRetainMs) {
       _userConcurrentUsage.delete(userId);
     }
   }
@@ -365,15 +423,21 @@ function trackConcurrentNodeUsage(nodeUserIdsMap, nodeUserTrafficMap, now) {
   for (const [nodeId, uidSet] of nodeUserIdsMap) {
     const host = nodeHostMap.get(nodeId);
     for (const uid of uidSet) {
-      if (!currentByUser.has(uid)) currentByUser.set(uid, new Map()); // host → { nodeIds, traffic }
+      const traffic = (nodeUserTrafficMap?.get(nodeId)?.get(uid)) || 0;
+      if (traffic <= 0) continue;
+      if (!currentByUser.has(uid)) currentByUser.set(uid, new Map()); // host → { nodeIds, trafficBytes }
       const userHosts = currentByUser.get(uid);
       if (!userHosts.has(host)) userHosts.set(host, { nodeIds: new Set(), trafficBytes: 0 });
       const entry = userHosts.get(host);
       entry.nodeIds.add(nodeId);
-      const traffic = (nodeUserTrafficMap?.get(nodeId)?.get(uid)) || 0;
       entry.trafficBytes += traffic;
     }
   }
+
+  if (currentByUser.size === 0) return;
+
+  const currentSlot = Math.floor(now / USER_MULTI_NODE_BUCKET_MS);
+  const minSlot = Math.floor((now - USER_MULTI_NODE_WINDOW_MS) / USER_MULTI_NODE_BUCKET_MS);
 
   for (const [userId, hostMap] of currentByUser) {
     let state = _userConcurrentUsage.get(userId);
@@ -382,36 +446,62 @@ function trackConcurrentNodeUsage(nodeUserIdsMap, nodeUserTrafficMap, now) {
       _userConcurrentUsage.set(userId, state);
     }
     for (const [host, data] of hostMap) {
-      state.hosts.set(host, { ts: now, trafficBytes: (state.hosts.get(host)?.trafficBytes || 0) + data.trafficBytes, nodeIds: data.nodeIds });
+      let hostState = state.hosts.get(host);
+      if (!hostState) {
+        hostState = { buckets: [], nodeIds: new Set(), updatedAt: now };
+        state.hosts.set(host, hostState);
+      }
+      for (const nid of data.nodeIds) hostState.nodeIds.add(nid);
+      appendTrafficBucket(hostState.buckets, currentSlot, data.trafficBytes);
+      hostState.updatedAt = now;
     }
+
+    const qualifiedHosts = [];
+    let totalTrafficBytes = 0;
     for (const [host, entry] of state.hosts) {
-      if (now - entry.ts > USER_MULTI_NODE_WINDOW_MS) state.hosts.delete(host);
+      const windowBytes = pruneAndSumTrafficBuckets(entry.buckets, minSlot);
+      if (entry.buckets.length === 0) {
+        state.hosts.delete(host);
+        continue;
+      }
+      const meetsPerHost = USER_MULTI_NODE_PER_HOST_MIN_BYTES === 0
+        ? windowBytes > 0
+        : windowBytes >= USER_MULTI_NODE_PER_HOST_MIN_BYTES;
+      if (meetsPerHost) {
+        qualifiedHosts.push({ host, windowBytes, nodeIds: entry.nodeIds });
+        totalTrafficBytes += windowBytes;
+      }
     }
     state.updatedAt = now;
 
-    // 按物理机器数判断，不再按 nodeId 数
-    if (state.hosts.size >= USER_MULTI_NODE_MIN_NODES && now - state.lastAlertAt >= USER_MULTI_NODE_ALERT_COOLDOWN_MS) {
-      let totalTrafficBytes = 0;
-      for (const entry of state.hosts.values()) totalTrafficBytes += entry.trafficBytes;
-      if (totalTrafficBytes < USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES) continue;
+    // 按有效并发物理机器数 + 达标物理机窗口总流量判断
+    if (
+      qualifiedHosts.length >= USER_MULTI_NODE_MIN_NODES
+      && totalTrafficBytes >= USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES
+      && now - state.lastAlertAt >= USER_MULTI_NODE_ALERT_COOLDOWN_MS
+    ) {
       try {
+        qualifiedHosts.sort((a, b) => b.windowBytes - a.windowBytes);
         const user = db.getUserById(userId);
-        const hostList = [...state.hosts.keys()].slice(0, 8);
+        const hostList = qualifiedHosts.slice(0, 8).map((q) => q.host);
         const allNodeIds = [];
-        for (const entry of state.hosts.values()) for (const nid of entry.nodeIds) allNodeIds.push(nid);
+        for (const q of qualifiedHosts) {
+          for (const nid of q.nodeIds) allNodeIds.push(nid);
+        }
         const windowSeconds = Math.round(USER_MULTI_NODE_WINDOW_MS / 1000);
         const trafficMb = (totalTrafficBytes / 1048576).toFixed(1);
         bufferMultiNodeObserveEvent({
           userId,
           username: user?.username || '',
-          nodeCount: state.hosts.size,
+          nodeCount: qualifiedHosts.length,
           nodesSample: allNodeIds.slice(0, 20),
           windowSeconds,
           totalTrafficBytes,
         });
-        const detail = `用户#${userId} user=${user?.username || 'unknown'} window=${windowSeconds}s hosts=${state.hosts.size} traffic=${trafficMb}MB sample=[${hostList.join(',')}]`;
+        const detail = `用户#${userId} user=${user?.username || 'unknown'} window=${windowSeconds}s hosts=${qualifiedHosts.length} traffic=${trafficMb}MB sample=[${hostList.join(',')}]`;
         bufferSystemAuditLog('user_multi_node_observe', detail);
         state.lastAlertAt = now;
+        state.hosts.clear();
       } catch (err) {
         logger.debug({ err, userId }, '记录并发多节点观察事件失败，已忽略');
       }
@@ -798,9 +888,45 @@ function checkTrafficExceed() {
   }
 }
 
+function updateNodeTrafficWindow(nodeId, currentTraffic, now) {
+  let userWindowMap = _nodeUserTrafficWindow.get(nodeId);
+  if (!userWindowMap) {
+    userWindowMap = new Map();
+    _nodeUserTrafficWindow.set(nodeId, userWindowMap);
+  }
+  const currentSlot = Math.floor(now / ONLINE_USER_BUCKET_MS);
+  const minSlot = Math.floor((now - ONLINE_USER_WINDOW_MS) / ONLINE_USER_BUCKET_MS);
+
+  if (currentTraffic && currentTraffic.size > 0) {
+    for (const [uid, rawBytes] of currentTraffic) {
+      const bytes = Number(rawBytes || 0);
+      if (bytes <= 0) continue;
+      let buckets = userWindowMap.get(uid);
+      if (!buckets) {
+        buckets = [];
+        userWindowMap.set(uid, buckets);
+      }
+      appendTrafficBucket(buckets, currentSlot, bytes);
+    }
+  }
+
+  const windowUsers = new Set();
+  for (const [uid, buckets] of userWindowMap) {
+    const windowBytes = pruneAndSumTrafficBuckets(buckets, minSlot);
+    if (buckets.length === 0) {
+      userWindowMap.delete(uid);
+      continue;
+    }
+    if (ONLINE_USER_MIN_BYTES === 0 ? windowBytes > 0 : windowBytes >= ONLINE_USER_MIN_BYTES) {
+      windowUsers.add(uid);
+    }
+  }
+  return windowUsers;
+}
+
 // 更新在线用户缓存（从流量记录推断）
 function updateOnlineCache(nodeId, trafficRecords, routeCtx = null) {
-  const now = Date.now();
+  const now = Number.isFinite(routeCtx?.now) ? routeCtx.now : Date.now();
   const cache = ensureOnlineCacheFull(now);
   const snapshot = routeCtx?.nodeSnapshot || getNodeSnapshot();
   const node = routeCtx?.node || snapshot.byId.get(nodeId) || db.getNodeById(nodeId);
@@ -846,20 +972,11 @@ function updateOnlineCache(nodeId, trafficRecords, routeCtx = null) {
     }
   }
 
-  // 更新节点在线信息（滑动窗口：最近 N 秒内有流量的用户都算在线）
+  // 更新节点在线信息（滑动窗口：最近 N 秒内累计流量达到阈值才算在线）
   const trackedNodes = [node, ...peerNodes];
   for (const n of trackedNodes) {
-    const currentUsers = nodeUserIdsMap.get(n.id) || new Set();
-    if (!_nodeUserLastSeen.has(n.id)) _nodeUserLastSeen.set(n.id, new Map());
-    const lastSeen = _nodeUserLastSeen.get(n.id);
-    // 更新本次有流量的用户的最后活跃时间
-    for (const uid of currentUsers) lastSeen.set(uid, now);
-    // 清理过期用户
-    for (const [uid, ts] of lastSeen) {
-      if (now - ts > ONLINE_USER_WINDOW_MS) lastSeen.delete(uid);
-    }
-    // 窗口内所有活跃用户
-    const windowUsers = new Set(lastSeen.keys());
+    const currentTraffic = nodeUserTrafficMap.get(n.id);
+    const windowUsers = updateNodeTrafficWindow(n.id, currentTraffic, now);
     cache.nodeUsers.set(n.id, windowUsers);
     cache.nodeUpdatedAt.set(n.id, now);
     upsertOnlineNodeCount(cache, n.id, n.name, windowUsers.size);
@@ -1332,23 +1449,56 @@ function cleanupNodeState(nodeId) {
     _nodeFailCount.delete(nodeId);
     _cnProbeFailCount.delete(nodeId);
     _nodeFailCount.delete(`ipv6_${nodeId}`);
-    _nodeUserLastSeen.delete(nodeId);
+    _nodeUserTrafficWindow.delete(nodeId);
     // 清理资源告警缓存（key 形如 nodeId_disk / nodeId_mem 等）
     for (const k of _resourceAlertCache.keys()) {
       if (typeof k === 'string' && k.startsWith(`${nodeId}_`)) {
         _resourceAlertCache.delete(k);
       }
     }
-    // 清理在线缓存中该节点条目
+    // 清理在线缓存中该节点条目并重算总人数
     if (_onlineCache.full?.nodes) {
       const idx = _onlineCache.full.nodes.findIndex(n => n.nodeId === nodeId);
       if (idx >= 0) _onlineCache.full.nodes.splice(idx, 1);
       _onlineCache.full.nodeUsers?.delete(nodeId);
       _onlineCache.full.nodeUpdatedAt?.delete(nodeId);
+      rebuildOnlineUsersFromNodeMap(_onlineCache.full);
+      _onlineCache.summary = { online: _onlineCache.full.total, nodes: _onlineCache.full.nodes.length };
     }
   } catch (err) {
     logger.debug({ err, nodeId }, '清理节点内存状态失败，已忽略');
   }
 }
 
-module.exports = { checkPort, getOnlineCache, updateFromAgentReport, getPeerNodes, mirrorPeerState, startZeroTrafficWatch, startStaleAgentWatch, startSuddenZeroTrafficWatch, cleanupNodeState, handleCnProbeReport };
+module.exports = {
+  checkPort,
+  getOnlineCache,
+  updateFromAgentReport,
+  getPeerNodes,
+  mirrorPeerState,
+  startZeroTrafficWatch,
+  startStaleAgentWatch,
+  startSuddenZeroTrafficWatch,
+  cleanupNodeState,
+  handleCnProbeReport,
+  invalidateAutomationSettingsCache,
+  _test: {
+    updateOnlineCache,
+    trackConcurrentNodeUsage,
+    flushBufferedHealthWrites,
+    ONLINE_USER_WINDOW_MS,
+    ONLINE_USER_MIN_BYTES,
+    USER_MULTI_NODE_WINDOW_MS,
+    USER_MULTI_NODE_MIN_NODES,
+    USER_MULTI_NODE_PER_HOST_MIN_BYTES,
+    USER_MULTI_NODE_TRAFFIC_THRESHOLD_BYTES,
+    USER_MULTI_NODE_ALERT_COOLDOWN_MS,
+    resetOnlineCache() {
+      _onlineCache.full = null;
+      _onlineCache.summary = null;
+      _onlineCache.ts = 0;
+      _nodeUserTrafficWindow.clear();
+      _userConcurrentUsage.clear();
+    },
+  },
+};

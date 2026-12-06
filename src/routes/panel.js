@@ -14,6 +14,7 @@ const {
 } = require('../utils/routeHelpers');
 const { getGroup, getGroupLabel, getGroupResetConfig } = require('../utils/userGroup');
 const { getOnlineCache } = require('../services/health');
+const { resolveVisibleOnlineSummary } = require('./stats');
 const { emitSyncAll } = require('../services/configEvents');
 
 const router = express.Router();
@@ -110,13 +111,10 @@ router.get('/', requireAuth, (req, res) => {
     return { ...n, link };
   });
 
-  // 每个节点当前在线人数（来自 health 模块的内存缓存）
-  const nodeOnlineCount = new Map();
+  // 初始在线人数（复用 /api/panel-summary 同一口径，避免首屏先闪现 0 人）
+  let initialOnlineCount = 0;
   try {
-    const onlineCache = getOnlineCache();
-    for (const r of (onlineCache.full?.nodes || [])) {
-      nodeOnlineCount.set(r.nodeId, r.count || 0);
-    }
+    initialOnlineCount = resolveVisibleOnlineSummary(user, getOnlineCache()).online || 0;
   } catch (_) { /* 忽略 */ }
 
   const nodeAiTags = {};
@@ -153,7 +151,7 @@ router.get('/', requireAuth, (req, res) => {
     user, userNodes, traffic, globalTraffic, formatBytes,
     trafficLimit: user.traffic_limit,
     nodeAiTags,
-    nodeOnlineCount,
+    initialOnlineCount,
     subUrl: buildSubUrl(req, user.sub_token, 'sub'),
     subUrl6: buildSubUrl(req, user.sub_token, 'sub6'),
     subHy2Url: buildSubUrl(req, user.sub_token, 'subhy2'),

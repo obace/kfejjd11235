@@ -20,8 +20,10 @@ async function loadAwsConfig() {
 
   list.innerHTML = (cfg.accounts || []).map(a =>
     '<div class="flex items-center justify-between rounded-xl bg-black/20 border border-white/5 px-3 py-2.5">' +
-    '<div class="min-w-0"><div class="text-xs text-white font-medium truncate">#' + escapeHtml(a.id) + ' ' + escapeHtml(a.name) + '</div>' +
-    '<div class="text-[11px] text-gray-500 mt-0.5 truncate">' + escapeHtml(a.accessKeyMasked) + (a.socks5_host ? ' · SOCKS ' + escapeHtml(a.socks5_host) + ':' + escapeHtml(a.socks5_port) : '') + '</div></div>' +
+    '<div class="min-w-0"><div class="text-xs text-white font-medium truncate">#' + escapeHtml(a.id) + ' ' + escapeHtml(a.name) +
+    (a.enabled ? '' : ' <span class="text-[10px] px-1.5 py-0.5 rounded bg-gray-500/20 text-gray-400">已禁用</span>') + '</div>' +
+    '<div class="text-[11px] text-gray-500 mt-0.5 truncate">' + escapeHtml(a.accessKeyMasked) +
+    (a.socks5_host ? ' · SOCKS ' + escapeHtml(a.socks5_host) + ':' + escapeHtml(a.socks5_port) + (a.hasSocksAuth ? ' (已认证)' : '') : '') + '</div></div>' +
     '<div class="flex items-center gap-2">' +
     '<button type="button" data-action="edit-aws-account" data-aws-id="' + parseInt(a.id) + '" class="text-gray-300 hover:text-white text-xs px-2 py-1 rounded-lg bg-white/5 border border-white/10">编辑</button>' +
     '<button type="button" data-action="delete-aws-account" data-aws-id="' + parseInt(a.id) + '" class="text-red-400 hover:text-red-300 text-xs px-2 py-1 rounded-lg bg-red-500/10 border border-red-500/20">删除</button>' +
@@ -102,8 +104,17 @@ function editAwsAccount(id) {
   if (!a) { showToast('账号不存在'); return; }
   document.getElementById('edit-aws-id').value = id;
   document.getElementById('edit-aws-name').value = a.name || '';
-  document.getElementById('edit-aws-ak').value = a.accessKeyMasked || '';
+  const akInput = document.getElementById('edit-aws-ak');
+  const skInput = document.getElementById('edit-aws-sk');
+  if (akInput) {
+    akInput.value = '';
+    akInput.placeholder = a.accessKeyMasked ? ('留空保留（当前 ' + a.accessKeyMasked + '）') : '留空保留原 AK';
+  }
+  if (skInput) skInput.value = '';
+  const enabledEl = document.getElementById('edit-aws-enabled');
+  if (enabledEl) enabledEl.checked = !!a.enabled;
   document.getElementById('edit-aws-socks').value = a.socks5_host ? 'socks5://' + a.socks5_host + ':' + (a.socks5_port || 1080) : '';
+  document.getElementById('edit-aws-socks-hint')?.classList.toggle('hidden', !a.hasSocksAuth);
   document.getElementById('edit-aws-socks-test').textContent = '';
   document.getElementById('aws-edit-modal').classList.remove('hidden');
 }
@@ -116,15 +127,49 @@ async function saveAwsEdit() {
   const id = parseInt(document.getElementById('edit-aws-id').value);
   const name = document.getElementById('edit-aws-name').value.trim();
   const socks5Url = document.getElementById('edit-aws-socks').value.trim();
+  const accessKey = (document.getElementById('edit-aws-ak')?.value || '').trim();
+  const secretKey = (document.getElementById('edit-aws-sk')?.value || '').trim();
+  const enabledEl = document.getElementById('edit-aws-enabled');
   if (!id) { showToast('参数错误'); return; }
   if (!name) { showToast('账号名不能为空'); return; }
+  const payload = { name, socks5Url };
+  if (accessKey) payload.accessKey = accessKey;
+  if (secretKey) payload.secretKey = secretKey;
+  if (enabledEl) payload.enabled = !!enabledEl.checked;
   const res = await fetch('/admin/api/aws/config/' + id, {
     method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
-    body: JSON.stringify({ name, socks5Url })
+    body: JSON.stringify(payload)
   });
   const d = await res.json().catch(() => ({}));
   if (res.ok) { showToast('✅ 账号已更新'); closeAwsEditModal(); loadAwsConfig(); }
   else showToast('❌ ' + (d.error || '更新失败'));
+}
+
+async function refreshAwsBindings() {
+  const box = document.getElementById('aws-node-bindings');
+  if (!box) return;
+  try {
+    const res = await fetch('/admin/api/aws/bindings', { cache: 'no-store' });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.ok || !Array.isArray(d.nodes)) return;
+    box.innerHTML = d.nodes.map(n =>
+      '<div class="flex items-center justify-between p-3 rounded-xl bg-black/20">' +
+      '<div class="flex items-center gap-2">' +
+      '<span class="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-gray-300 uppercase">' + escapeHtml(n.protocol || 'vless') + '</span>' +
+      '<span class="text-white text-sm">' + escapeHtml(n.name) + '</span>' +
+      '<span class="text-gray-500 text-xs">' + escapeHtml(n.host) + '</span>' +
+      (n.aws_instance_id
+        ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300">' + escapeHtml(n.aws_type || 'ec2') + ': ' + escapeHtml(n.aws_instance_id) + ' (账号#' + escapeHtml(n.aws_account_id || '-') + ')</span>'
+        : '') +
+      '</div>' +
+      '<div class="flex items-center gap-2">' +
+      (n.aws_instance_id
+        ? '<button type="button" class="text-xs bg-amber-600 hover:bg-amber-500 text-white px-3 py-1 rounded-lg transition js-swap-node-ip" data-node-id="' + Number(n.id) + '" data-node-name="' + escapeHtml(n.name) + '">🔄 换 IP</button>' +
+          '<button type="button" class="text-xs text-gray-500 hover:text-red-400 js-unbind-aws" data-node-id="' + Number(n.id) + '">解绑</button>'
+        : '<button type="button" class="text-xs text-blue-400 hover:text-blue-300 js-show-bind-aws" data-node-id="' + Number(n.id) + '">绑定</button>') +
+      '</div></div>'
+    ).join('') || '<p class="text-gray-500 text-xs">暂无可绑定节点</p>';
+  } catch (_) {}
 }
 
 function showBindAws(nodeId) {
@@ -144,24 +189,42 @@ async function confirmBindAws() {
   if (!data.aws_account_id) { showToast('请选择 AWS 账号'); return; }
   if (!data.aws_instance_id) { showToast('请填写实例 ID'); return; }
   const res = await fetch('/admin/api/nodes/' + nodeId + '/aws-bind', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' }, body: JSON.stringify(data) });
-  if (res.ok) { showToast('✅ 已绑定'); document.getElementById('aws-bind-modal').classList.add('hidden'); location.hash = 'aws'; location.reload(); }
-  else showToast('❌ 绑定失败');
+  if (res.ok) {
+    showToast('✅ 已绑定');
+    document.getElementById('aws-bind-modal').classList.add('hidden');
+    await refreshAwsBindings();
+    loadAllInstances(true);
+  } else {
+    const d = await res.json().catch(() => ({}));
+    showToast('❌ ' + (d.error || '绑定失败'));
+  }
 }
 
 async function unbindAws(nodeId) {
   if (!await _confirm('确定解绑？')) return;
   const res = await fetch('/admin/api/nodes/' + nodeId + '/aws-bind', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' }, body: JSON.stringify({ aws_instance_id: null, aws_type: null, aws_region: null, aws_account_id: null }) });
-  if (res.ok) { showToast('✅ 已解绑'); location.hash = 'aws'; location.reload(); }
+  if (res.ok) {
+    showToast('✅ 已解绑');
+    await refreshAwsBindings();
+    loadAllInstances(true);
+  } else {
+    showToast('❌ 解绑失败');
+  }
 }
 
 async function swapNodeIp(nodeId, nodeName, btn) {
-  if (!await _confirm('确定给 ' + nodeName + ' 换 IP？将释放旧 IP 并分配新 IP')) return;
+  if (!await _confirm('确定给 ' + nodeName + ' 换 IP？将分配新 IP 并替换旧 IP')) return;
   const done = btnLoading(btn, '🔄 换IP中...');
   try {
     const res = await fetch('/admin/api/nodes/' + nodeId + '/swap-ip', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' } });
-    const data = await res.json();
-    if (data.success) { toast('✅ 换 IP 成功: ' + data.newIp); setTimeout(() => { location.hash = 'aws'; location.reload(); }, 1500); }
-    else toast('❌ ' + (data.error || '换 IP 失败'), 3000, 'error');
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      toast('✅ 换 IP 成功: ' + (data.newIp || ''), 2800);
+      refreshAwsBindings();
+      setTimeout(() => loadAllInstances(true), 1500);
+    } else {
+      toast('❌ ' + (data.error || '换 IP 失败'), 3500, 'error');
+    }
   } catch (e) { toast('❌ 网络错误', 3000, 'error'); }
   done();
 }
@@ -173,15 +236,18 @@ async function loadAllInstances(force) {
   const loading = document.getElementById('aws-instances-loading');
   const container = document.getElementById('aws-instances-container');
 
-  // 非强制刷新时尝试读缓存
+  // 非强制刷新时尝试读本地缓存；无缓存时不强扫全部区域
   if (!force) {
     try {
       const cached = JSON.parse(localStorage.getItem(AWS_CACHE_KEY) || 'null');
-      if (cached && Date.now() - cached.ts < AWS_CACHE_TTL) {
+      if (cached && Array.isArray(cached.data) && Date.now() - cached.ts < AWS_CACHE_TTL) {
         renderInstances(cached.data, container);
+        loading.classList.add('hidden');
+        container.classList.remove('hidden');
         return;
       }
     } catch (e) { console.warn('AWS cache read failed:', e); }
+    return;
   }
 
   loading.textContent = '⏳ 正在加载实例列表...';
@@ -205,12 +271,16 @@ async function loadAllInstances(force) {
 
 function renderInstances(accounts, container) {
 
-    const regionNames = {
-      'us-east-1': '🇺🇸 弗吉尼亚', 'us-east-2': '🇺🇸 俄亥俄', 'us-west-1': '🇺🇸 加州', 'us-west-2': '🇺🇸 俄勒冈',
-      'ap-northeast-1': '🇯🇵 东京', 'ap-northeast-2': '🇰🇷 首尔', 'ap-northeast-3': '🇯🇵 大阪',
-      'ap-southeast-1': '🇸🇬 新加坡', 'ap-southeast-2': '🇦🇺 悉尼', 'ap-south-1': '🇮🇳 孟买', 'ap-east-1': '🇭🇰 香港',
-      'eu-west-1': '🇮🇪 爱尔兰', 'eu-west-2': '🇬🇧 伦敦', 'eu-central-1': '🇩🇪 法兰克福',
-      'ca-central-1': '🇨🇦 多伦多', 'sa-east-1': '🇧🇷 圣保罗'
+    const fallbackRegionNames = {
+      'us-east-1': '🇺🇸 弗吉尼亚 N.', 'us-east-2': '🇺🇸 俄亥俄', 'us-west-1': '🇺🇸 北加州', 'us-west-2': '🇺🇸 俄勒冈',
+      'ca-central-1': '🇨🇦 加拿大中部', 'ca-west-1': '🇨🇦 加拿大西部', 'mx-central-1': '🇲🇽 墨西哥', 'sa-east-1': '🇧🇷 圣保罗',
+      'eu-west-1': '🇮🇪 爱尔兰', 'eu-west-2': '🇬🇧 伦敦', 'eu-west-3': '🇫🇷 巴黎', 'eu-central-1': '🇩🇪 法兰克福',
+      'eu-central-2': '🇨🇭 苏黎世', 'eu-north-1': '🇸🇪 斯德哥尔摩', 'eu-south-1': '🇮🇹 米兰', 'eu-south-2': '🇪🇸 西班牙',
+      'ap-east-1': '🇭🇰 香港', 'ap-east-2': '🇹🇼 台北', 'ap-northeast-1': '🇯🇵 东京', 'ap-northeast-2': '🇰🇷 首尔',
+      'ap-northeast-3': '🇯🇵 大阪', 'ap-southeast-1': '🇸🇬 新加坡', 'ap-southeast-2': '🇦🇺 悉尼', 'ap-southeast-3': '🇮🇩 雅加达',
+      'ap-southeast-4': '🇦🇺 墨尔本', 'ap-southeast-5': '🇲🇾 吉隆坡', 'ap-southeast-7': '🇹🇭 曼谷',
+      'ap-south-1': '🇮🇳 孟买', 'ap-south-2': '🇮🇳 海得拉巴', 'me-south-1': '🇧🇭 巴林', 'me-central-1': '🇦🇪 阿联酋',
+      'il-central-1': '🇮🇱 以色列', 'af-south-1': '🇿🇦 开普敦'
     };
 
     let html = '';
@@ -227,7 +297,8 @@ function renderInstances(accounts, container) {
       }
 
       for (const [region, instances] of Object.entries(byRegion)) {
-        const regionLabel = regionNames[region] || '🌐 ' + region;
+        const metaName = window._awsRegionMeta && window._awsRegionMeta[region] ? window._awsRegionMeta[region].name : '';
+        const regionLabel = fallbackRegionNames[region] || (metaName ? ('🌐 ' + metaName + ' (' + region + ')') : ('🌐 ' + region));
         html += '<div class="mb-4">' +
           '<div class="text-sm text-gray-500 mb-2 px-1">' + regionLabel + '</div>' +
           '<div class="grid grid-cols-2 gap-3">';
@@ -306,6 +377,7 @@ async function awsSwapIp(instanceId, type, region, accountId) {
     const data = await res.json();
     if (res.ok && data.success) {
       showToast('✅ 换 IP 成功' + (data.newIp ? ' 新IP: ' + data.newIp : ''));
+      refreshAwsBindings();
       setTimeout(() => loadAllInstances(true), 2000);
     } else {
       showToast('❌ ' + (data.error || '换 IP 失败'));

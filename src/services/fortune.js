@@ -1,7 +1,9 @@
-// 每月求签小游戏 —— 按当前剩余流量比例加成（无封顶）
+// 每月求签小游戏 —— 按当前剩余流量比例加成（单月封顶额外获取 1 TB 流量）
 // 上上签(10%): +100%(翻倍) | 上吉签(25%): +50% | 中吉签(40%): +25% | 小吉签(25%): +10%
 const db = require('./database');
 const { today } = require('../utils/tgGame');
+
+const MAX_MONTHLY_BONUS_BYTES = 1099511627776; // 1 TB (1024^4 bytes)
 
 const TIERS = [
   {
@@ -108,6 +110,12 @@ function pickRandomTier() {
 function formatRecord(row) {
   if (!row) return null;
   const tier = TIERS.find(t => t.key === row.tier_key) || TIERS[2];
+  const rawBonusBytes = row.before_remaining_bytes > 0
+    ? Math.round(row.before_remaining_bytes * row.rate)
+    : 0;
+  const capped = row.before_remaining_bytes > 0
+    && rawBonusBytes > MAX_MONTHLY_BONUS_BYTES
+    && row.bonus_bytes <= MAX_MONTHLY_BONUS_BYTES;
   return {
     month: row.month,
     tierKey: row.tier_key,
@@ -120,8 +128,26 @@ function formatRecord(row) {
     poem: row.poem,
     beforeRemainingBytes: row.before_remaining_bytes,
     bonusBytes: row.bonus_bytes,
+    maxBonusBytes: MAX_MONTHLY_BONUS_BYTES,
+    capped,
     afterRemainingBytes: row.before_remaining_bytes < 0 ? -1 : row.before_remaining_bytes + row.bonus_bytes,
     createdAt: row.created_at,
+  };
+}
+
+function getGlobalStats() {
+  ensureTables();
+  const row = db.getDb().prepare(`
+    SELECT
+      COUNT(*) AS totalDraws,
+      COUNT(DISTINCT user_id) AS uniqueUsers,
+      COALESCE(SUM(bonus_bytes), 0) AS totalBonusBytes
+    FROM tg_fortune_draws
+  `).get();
+  return {
+    uniqueUsers: Number(row?.uniqueUsers || 0),
+    totalDraws: Number(row?.totalDraws || 0),
+    totalBonusBytes: Number(row?.totalBonusBytes || 0),
   };
 }
 
@@ -137,6 +163,7 @@ function getState(user) {
     record: formatRecord(row),
     infinite: rem.infinite,
     remainingBytes: rem.remainingBytes,
+    globalStats: getGlobalStats(),
   };
 }
 
@@ -172,7 +199,9 @@ function drawFortune(user) {
   const tier = pickRandomTier();
   const poemObj = tier.poems[Math.floor(Math.random() * tier.poems.length)];
   const beforeBytes = rem.infinite ? -1 : rem.remainingBytes;
-  const bonusBytes = rem.infinite ? 0 : Math.round(beforeBytes * tier.rate);
+  const rawBonusBytes = rem.infinite ? 0 : Math.round(beforeBytes * tier.rate);
+  const bonusBytes = rem.infinite ? 0 : Math.min(rawBonusBytes, MAX_MONTHLY_BONUS_BYTES);
+  const isCapped = !rem.infinite && rawBonusBytes > MAX_MONTHLY_BONUS_BYTES;
 
   const tx = db.getDb().transaction(() => {
     const ins = db.getDb().prepare(`
@@ -190,7 +219,7 @@ function drawFortune(user) {
     }
 
     const bonusGb = (bonusBytes / 1073741824).toFixed(2);
-    db.addAuditLog(user.id, 'fortune_draw', `${month} 求签【${tier.levelName}·${poemObj.title}】(+${Math.round(tier.rate * 100)}%) 获赠 ${bonusGb} GB`, 'web_fortune');
+    db.addAuditLog(user.id, 'fortune_draw', `${month} 求签【${tier.levelName}·${poemObj.title}】(+${Math.round(tier.rate * 100)}%) 获赠 ${bonusGb} GB${isCapped ? '（已达单月额外获赠 1 TB 封顶）' : ''}`, 'web_fortune');
     return db.getDb().prepare('SELECT * FROM tg_fortune_draws WHERE user_id = ? AND month = ?').get(user.id, month);
   });
 
@@ -209,10 +238,13 @@ function drawFortune(user) {
     ok: true,
     month,
     record: formatRecord(savedRow),
+    globalStats: getGlobalStats(),
   };
 }
 
 module.exports = {
+  MAX_MONTHLY_BONUS_BYTES,
   getState,
   drawFortune,
+  getGlobalStats,
 };

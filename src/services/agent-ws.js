@@ -122,7 +122,15 @@ function handleNormalAuth(ws, msg) {
 
   ws.send(JSON.stringify({ type: 'auth_ok' }));
   logger.info({ nodeId, nodeName: node.name }, 'Agent-WS 认证成功');
-  db.addAuditLog(null, 'agent_online', `节点 Agent 上线: ${node.name} (${ws._agentState.ip})`, 'system');
+  // 仅在节点首次上线（如手动部署/新增节点后 last_check 仍为空）记录一次上线日志，避免断开重连或重启面板时刷屏
+  if (!node.last_check) {
+    try {
+      db.updateNode(nodeId, { last_check: toSqlUtc() });
+    } catch (err) {
+      logger.debug({ err, nodeId }, '首次上线更新 last_check 失败，已忽略');
+    }
+    db.addAuditLog(null, 'agent_online', `节点首次部署上线: ${node.name} (${ws._agentState.ip})`, 'system');
+  }
 }
 
 /**
@@ -403,12 +411,21 @@ function handleReport(ws, msg) {
     }
   }
 
-  // 处理滥用告警
-  if (abuseAlerts && Array.isArray(abuseAlerts) && abuseAlerts.length > 0) {
+  // 处理滥用告警：忽略整机连接数阈值告警 (high_conn_count)，热门节点高并发属于正常负载
+  const effectiveAlerts = Array.isArray(abuseAlerts)
+    ? abuseAlerts.filter((a) => a && a.type !== 'high_conn_count')
+    : [];
+  if (effectiveAlerts.length > 0) {
     try {
       const node = db.getNodeById(nodeId);
       const nodeName = node ? node.name : `Node#${nodeId}`;
-      for (const alert of abuseAlerts.slice(0, 10)) {
+      const nowMs = Date.now();
+      if (!handleReport._alertThrottle) handleReport._alertThrottle = {};
+      const typesSummary = [];
+
+      for (const alert of effectiveAlerts.slice(0, 10)) {
+        const alertType = alert.type || 'unknown';
+        typesSummary.push(alertType);
         // 写入数据库
         try {
           const d = db.getDb();
@@ -418,26 +435,29 @@ function handleReport(ws, msg) {
           `).run(
             nodeId,
             alert.userId || null,
-            alert.type || 'unknown',
+            alertType,
             JSON.stringify(alert)
           );
         } catch (dbErr) {
-          logger.debug({ err: dbErr.message, nodeId, alert: alert.type }, '写入 abuse_log 失败');
+          logger.debug({ err: dbErr.message, nodeId, alert: alertType }, '写入 abuse_log 失败');
         }
         // 发送通知（节流：同类告警 5 分钟内不重复通知）
-        const throttleKey = `abuse_${nodeId}_${alert.type}_${alert.userId || 'all'}`;
-        const now = Date.now();
-        if (!handleReport._alertThrottle) handleReport._alertThrottle = {};
-        if (!handleReport._alertThrottle[throttleKey] || now - handleReport._alertThrottle[throttleKey] > 300_000) {
-          handleReport._alertThrottle[throttleKey] = now;
+        const throttleKey = `abuse_${nodeId}_${alertType}_${alert.userId || 'all'}`;
+        if (!handleReport._alertThrottle[throttleKey] || nowMs - handleReport._alertThrottle[throttleKey] > 300_000) {
+          handleReport._alertThrottle[throttleKey] = nowMs;
           try {
             const { notify } = require('./notify');
-            notify.abuseAlert(nodeName, alert.type, alert);
+            notify.abuseAlert(nodeName, alertType, alert);
           } catch (_) {}
         }
       }
-      // 审计日志
-      db.addAuditLog(null, 'abuse_alert', `节点 ${nodeName || nodeId} 上报 ${abuseAlerts.length} 条滥用告警`, 'agent');
+      // 审计日志同步做 5 分钟同节点节流，并写明告警类型
+      const auditThrottleKey = `audit_abuse_${nodeId}`;
+      if (!handleReport._alertThrottle[auditThrottleKey] || nowMs - handleReport._alertThrottle[auditThrottleKey] > 300_000) {
+        handleReport._alertThrottle[auditThrottleKey] = nowMs;
+        const uniqueTypes = [...new Set(typesSummary)].join(',');
+        db.addAuditLog(null, 'abuse_alert', `节点 ${nodeName || nodeId} 上报 ${effectiveAlerts.length} 条告警 (${uniqueTypes})`, 'agent');
+      }
     } catch (err) {
       logger.debug({ err: err.message, nodeId }, '处理滥用告警失败');
     }
@@ -584,4 +604,9 @@ module.exports = {
   getConnectedAgents,
   isAgentOnline,
   shutdown,
+  _test: {
+    handleReport,
+    handleNormalAuth,
+    agents,
+  },
 };

@@ -22,9 +22,19 @@
   function formatBytes(bytes) {
     if (bytes < 0) return '∞ (无限)';
     if (!bytes || bytes <= 0) return '0 B';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
     const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
     return (bytes / Math.pow(1024, i)).toFixed(2) + ' ' + units[i];
+  }
+
+  function renderGlobalStats(gs) {
+    if (!gs) return;
+    const elUsers = document.getElementById('statUniqueUsers');
+    const elDraws = document.getElementById('statTotalDraws');
+    const elBonus = document.getElementById('statTotalBonus');
+    if (elUsers) elUsers.textContent = (Number(gs.uniqueUsers) || 0).toLocaleString('en-US') + ' 人';
+    if (elDraws) elDraws.textContent = (Number(gs.totalDraws) || 0).toLocaleString('en-US') + ' 次';
+    if (elBonus) elBonus.textContent = formatBytes(Number(gs.totalBonusBytes) || 0);
   }
 
   async function api(url) {
@@ -39,15 +49,22 @@
   const stageUnbound = document.getElementById('stageUnbound');
   const stageDraw = document.getElementById('stageDraw');
   const stageResult = document.getElementById('stageResult');
+  const stageResultWrap = document.getElementById('stageResultWrap') || stageResult;
   const actBar = document.getElementById('actBar');
   const btnDraw = document.getElementById('btnDraw');
   const cylinderBox = document.getElementById('cylinderBox');
 
+  function setHidden(el, hide) {
+    if (!el) return;
+    el.classList.toggle('hidden', !!hide);
+  }
+
   function renderResult(rec, isJustDrawn) {
-    stageUnbound.classList.add('hidden');
-    stageDraw.classList.add('hidden');
-    actBar.classList.add('hidden');
-    stageResult.classList.remove('hidden');
+    setHidden(stageUnbound, true);
+    setHidden(stageDraw, true);
+    setHidden(actBar, true);
+    if (stageResult) stageResult.dataset.tier = rec.tierKey || 'a';
+    setHidden(stageResultWrap, false);
 
     document.getElementById('curMonth').textContent = rec.month;
     document.getElementById('curRemaining').textContent = rec.afterRemainingBytes < 0
@@ -67,7 +84,7 @@
     } else {
       statsEl.innerHTML =
         `<div class="s-row"><span>求签前剩余流量</span><b>${formatBytes(rec.beforeRemainingBytes)}</b></div>` +
-        `<div class="s-row" style="color:#fde047"><span>灵签流量加成 (${rec.rateLabel})</span><b>+${formatBytes(rec.bonusBytes)}</b></div>` +
+        `<div class="s-row bonus"><span>灵签额外流量 (${rec.rateLabel}${rec.capped ? ' · 已达单月额外 1 TB 上限' : ''})</span><b>+${formatBytes(rec.bonusBytes)}</b></div>` +
         `<div class="s-row total"><span>求签后剩余流量</span><b>${formatBytes(rec.afterRemainingBytes)}</b></div>`;
     }
 
@@ -79,14 +96,15 @@
   async function loadState() {
     try {
       const d = await api('/farm/api/fortune/state');
+      if (d.globalStats) renderGlobalStats(d.globalStats);
       if (!d.ok) {
         if (d.unboundTg) {
           document.getElementById('curStatus').textContent = '未绑定 TG';
           document.getElementById('curRemaining').textContent = '-';
-          stageUnbound.classList.remove('hidden');
-          stageDraw.classList.add('hidden');
-          stageResult.classList.add('hidden');
-          actBar.classList.add('hidden');
+          setHidden(stageUnbound, false);
+          setHidden(stageDraw, true);
+          setHidden(stageResultWrap, true);
+          setHidden(actBar, true);
           return;
         }
         toast(d.error || '加载失败');
@@ -102,10 +120,10 @@
         renderResult(d.record, false);
       } else {
         document.getElementById('curStatus').textContent = '本月可求签 (剩 1 次)';
-        stageUnbound.classList.add('hidden');
-        stageResult.classList.add('hidden');
-        stageDraw.classList.remove('hidden');
-        actBar.classList.remove('hidden');
+        setHidden(stageUnbound, true);
+        setHidden(stageResultWrap, true);
+        setHidden(stageDraw, false);
+        setHidden(actBar, false);
       }
     } catch (e) {
       toast('网络错误，请刷新重试');
@@ -127,6 +145,7 @@
         api('/farm/api/fortune/draw'),
         new Promise(r => setTimeout(r, 1200)),
       ]);
+      if (d.globalStats) renderGlobalStats(d.globalStats);
       if (!d.ok) {
         if (d.alreadyDrawn && d.record) {
           renderResult(d.record, false);

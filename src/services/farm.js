@@ -50,6 +50,8 @@ function ensureTables() {
     );
     CREATE INDEX IF NOT EXISTS idx_farm_steals_victim
       ON tg_farm_steals (victim_id, slot, planted_at);
+    CREATE INDEX IF NOT EXISTS idx_farm_plots_planted
+      ON tg_farm_plots (planted_at);
     CREATE INDEX IF NOT EXISTS idx_farm_steals_thief_day
       ON tg_farm_steals (thief_id, day);
   `);
@@ -137,22 +139,36 @@ function getState(user) {
   };
 }
 
-// 播种：消耗 1 颗种子（不扣流量）
+// 播种：消耗 1 颗种子（不扣流量），全程单事务原子防并发超扣/重复种植
 function plant(user, slot) {
   ensureTables();
+  if (!user || !user.id) return { ok: false, error: '用户不存在' };
   if (!Number.isInteger(slot) || slot < 0 || slot >= TOTAL_PLOTS) return { ok: false, error: '无效地块' };
   if (slot >= unlockedPlots(user)) return { ok: false, error: '该地块未解锁，升级会员可解锁更多地块' };
-  const occupied = db.getDb().prepare('SELECT 1 FROM tg_farm_plots WHERE user_id = ? AND slot = ?').get(user.id, slot);
-  if (occupied) return { ok: false, error: '该地块已有作物' };
-  const seeds = getSeeds(user.id);
-  if (seeds <= 0) return { ok: false, error: '没有种子啦，每天签到可领取种子～' };
 
-  const tx = db.getDb().transaction(() => {
-    setSeeds(user.id, seeds - 1);
-    db.getDb().prepare('INSERT INTO tg_farm_plots (user_id, slot, crop, planted_at) VALUES (?, ?, ?, ?)').run(user.id, slot, CROP.id, Date.now());
+  const d = db.getDb();
+  const tx = d.transaction(() => {
+    const occupied = d.prepare('SELECT 1 FROM tg_farm_plots WHERE user_id = ? AND slot = ?').get(user.id, slot);
+    if (occupied) return { ok: false, error: '该地块已有作物' };
+
+    const dec = d.prepare('UPDATE tg_farm_seeds SET seeds = seeds - 1 WHERE user_id = ? AND seeds > 0').run(user.id);
+    if (dec.changes === 0) return { ok: false, error: '没有种子啦，每天签到可领取种子～' };
+
+    const ins = d.prepare('INSERT OR IGNORE INTO tg_farm_plots (user_id, slot, crop, planted_at) VALUES (?, ?, ?, ?)')
+      .run(user.id, slot, CROP.id, Date.now());
+    if (ins.changes === 0) {
+      throw new Error('PLOT_OCCUPIED');
+    }
+
+    return { ok: true, crop: CROP, seedsLeft: getSeeds(user.id) };
   });
-  tx();
-  return { ok: true, crop: CROP, seedsLeft: seeds - 1 };
+
+  try {
+    return tx();
+  } catch (e) {
+    if (e && e.message === 'PLOT_OCCUPIED') return { ok: false, error: '该地块已有作物' };
+    throw e;
+  }
 }
 
 // 收获单块：固定 5GB（×无，单块统一）
@@ -188,7 +204,8 @@ function harvest(user, slot) {
   if (res.skipped) return { ok: false, error: '该地块无作物' };
   if (res.notMature) return { ok: false, error: '作物还没成熟哦' };
   _unfreezeIfNeeded(user.id);
-  return { ok: true, gainedGb: res.gainedGb };
+  const fresh = db.getDb().prepare('SELECT traffic_limit FROM users WHERE id = ?').get(user.id);
+  return { ok: true, gainedGb: res.gainedGb, infinite: !!fresh && fresh.traffic_limit < 0 };
 }
 
 function harvestAll(user) {
@@ -201,7 +218,8 @@ function harvestAll(user) {
     if (res.gainedGb > 0) { totalGb += res.gainedGb; count++; }
   }
   if (count > 0) _unfreezeIfNeeded(user.id);
-  return { ok: count > 0, count, gainedGb: +totalGb.toFixed(2) };
+  const fresh = db.getDb().prepare('SELECT traffic_limit FROM users WHERE id = ?').get(user.id);
+  return { ok: count > 0, count, gainedGb: +totalGb.toFixed(2), infinite: !!fresh && fresh.traffic_limit < 0 };
 }
 
 function _unfreezeIfNeeded(userId) {
@@ -223,52 +241,92 @@ function _maskName(username) {
   return s.slice(0, 1) + '***' + s.slice(-1);
 }
 
-// 随机找一个“有成熟且未被偷满作物”的邻居农场（无好友系统，纯随机串门）
+// 随机找一个“有成熟且未被偷满作物”的邻居农场（SQL 层精准过滤已成熟 + 未偷满，消除 N+1 扫描）
 function getRandomFarm(viewer) {
   ensureTables();
+  if (!viewer || !viewer.id) return { ok: false, error: '用户不存在' };
+  const stealLeftToday = Math.max(0, STEAL_DAILY_LIMIT - stealCountToday(viewer.id));
+  if (stealLeftToday <= 0) {
+    return { ok: false, dailyLimitReached: true, error: `今天偷菜次数已用完（${STEAL_DAILY_LIMIT} 次），明天再来～` };
+  }
+
   const now = Date.now();
-  // 随机取一批有作物的其他用户，逐个找出可偷的那家
-  const candidates = db.getDb().prepare(`
+  const matureAtLimit = now - CROP.hours * 3600 * 1000;
+  const d = db.getDb();
+
+  // 直接在 SQL 中过滤已成熟、未被封禁、本人未偷过、且本茬尚未偷满的农场
+  const candidates = d.prepare(`
     SELECT DISTINCT p.user_id
     FROM tg_farm_plots p
     JOIN users u ON u.id = p.user_id
-    WHERE p.user_id != ? AND COALESCE(u.is_blocked, 0) = 0
+    WHERE p.user_id != ?
+      AND p.planted_at <= ?
+      AND COALESCE(u.is_blocked, 0) = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM tg_farm_steals me
+        WHERE me.thief_id = ? AND me.victim_id = p.user_id AND me.slot = p.slot AND me.planted_at = p.planted_at
+      )
+      AND (
+        SELECT COALESCE(SUM(s.stolen_gb), 0)
+        FROM tg_farm_steals s
+        WHERE s.victim_id = p.user_id AND s.slot = p.slot AND s.planted_at = p.planted_at
+      ) + ? <= ?
     ORDER BY RANDOM()
-    LIMIT 30
-  `).all(viewer.id);
+    LIMIT 5
+  `).all(viewer.id, matureAtLimit, viewer.id, STEAL_PER_GB, STEAL_MAX_PER_PLOT_GB);
 
   for (const c of candidates) {
-    const victim = db.getDb().prepare('SELECT id, username, trust_level FROM users WHERE id = ?').get(c.user_id);
+    const victim = d.prepare('SELECT id, username, trust_level FROM users WHERE id = ? AND COALESCE(is_blocked, 0) = 0').get(c.user_id);
     if (!victim) continue;
-    const rows = db.getDb().prepare('SELECT slot, planted_at FROM tg_farm_plots WHERE user_id = ?').all(victim.id);
-    const map = new Map(rows.map(r => [r.slot, r]));
-    // 像自家农场一样,返回全部地块(锁定/空地/生长中/成熟),并在成熟块上附加可偷信息
+    const rows = d.prepare('SELECT slot, planted_at FROM tg_farm_plots WHERE user_id = ?').all(victim.id);
+    if (rows.length === 0) continue;
+
+    // 批量查出该邻居当前所有在种作物的被偷总计与当前用户已偷记录
+    const stealStats = d.prepare(`
+      SELECT p.slot,
+             COALESCE(SUM(s.stolen_gb), 0) AS total_stolen,
+             MAX(CASE WHEN s.thief_id = ? THEN 1 ELSE 0 END) AS stolen_by_me
+      FROM tg_farm_plots p
+      LEFT JOIN tg_farm_steals s
+        ON s.victim_id = p.user_id AND s.slot = p.slot AND s.planted_at = p.planted_at
+      WHERE p.user_id = ?
+      GROUP BY p.slot
+    `).all(viewer.id, victim.id);
+    const stealMap = new Map(stealStats.map(r => [r.slot, r]));
+    const rowMap = new Map(rows.map(r => [r.slot, r]));
+    const unlocked = unlockedPlots(victim);
+
     const plots = [];
     let stealableCount = 0;
     for (let s = 0; s < TOTAL_PLOTS; s++) {
-      const info = plotInfo(victim, s, map.get(s), now);
-      const out = {
-        slot: s,
-        locked: info.locked,
-        planted: !!info.crop,
-        mature: info.crop ? info.mature : false,
-        remainingSec: info.crop ? info.remainingSec : 0,
-        totalSec: info.crop ? info.totalSec : 0,
-        expectedGb: info.crop ? info.expectedGb : 0,
-        stolenByMe: false,
-        stealableLeftGb: 0,
-      };
-      if (info.crop && info.mature) {
-        const stolen = _stolenFromPlot(victim.id, s, info.plantedAt);
-        out.stealableLeftGb = Math.max(0, STEAL_MAX_PER_PLOT_GB - stolen);
-        out.stolenByMe = !!db.getDb().prepare(
-          'SELECT 1 FROM tg_farm_steals WHERE thief_id = ? AND victim_id = ? AND slot = ? AND planted_at = ?'
-        ).get(viewer.id, victim.id, s, info.plantedAt);
-        if (out.stealableLeftGb > 0 && !out.stolenByMe) stealableCount++;
+      const row = rowMap.get(s);
+      const locked = s >= unlocked;
+      if (locked || !row) {
+        plots.push({
+          slot: s, locked, planted: false, mature: false,
+          remainingSec: 0, totalSec: 0, expectedGb: 0,
+          stolenByMe: false, stealableLeftGb: 0,
+        });
+        continue;
       }
-      plots.push(out);
+
+      const elapsedSec = Math.floor((now - row.planted_at) / 1000);
+      const remainingSec = Math.max(0, CROP.hours * 3600 - elapsedSec);
+      const mature = remainingSec <= 0;
+      const st = stealMap.get(s) || { total_stolen: 0, stolen_by_me: 0 };
+      const stolenCapped = Math.min(STEAL_MAX_PER_PLOT_GB, st.total_stolen || 0);
+      const expectedGb = Math.max(0, CROP.yieldGb - stolenCapped);
+      const stealableLeftGb = mature ? Math.max(0, STEAL_MAX_PER_PLOT_GB - stolenCapped) : 0;
+      const stolenByMe = mature ? !!st.stolen_by_me : false;
+      if (mature && stealableLeftGb > 0 && !stolenByMe) stealableCount++;
+
+      plots.push({
+        slot: s, locked: false, planted: true, mature,
+        remainingSec, totalSec: CROP.hours * 3600, expectedGb,
+        stolenByMe, stealableLeftGb,
+      });
     }
-    // 只有这家至少有一块"可偷"的地才串门,保持原有体验
+
     if (stealableCount > 0) {
       return {
         ok: true,
@@ -277,11 +335,11 @@ function getRandomFarm(viewer) {
         cropName: CROP.name,
         cropEmoji: CROP.emoji,
         cropYieldGb: CROP.yieldGb,
-        unlocked: unlockedPlots(victim),
+        unlocked,
         totalPlots: TOTAL_PLOTS,
         stealPerGb: STEAL_PER_GB,
         plots,
-        stealLeftToday: Math.max(0, STEAL_DAILY_LIMIT - stealCountToday(viewer.id)),
+        stealLeftToday,
         dailyLimit: STEAL_DAILY_LIMIT,
       };
     }
@@ -292,6 +350,7 @@ function getRandomFarm(viewer) {
 // 偷一块地：零和——小偷 +1GB，被偷者本茬收获自动少 1GB
 function steal(thief, victimId, slot) {
   ensureTables();
+  if (!thief || !thief.id || thief.is_blocked) return { ok: false, error: '账号已被封禁' };
   victimId = Number(victimId);
   if (!Number.isInteger(victimId) || victimId === thief.id) return { ok: false, error: '无效目标' };
   if (!Number.isInteger(slot) || slot < 0 || slot >= TOTAL_PLOTS) return { ok: false, error: '无效地块' };
@@ -302,12 +361,18 @@ function steal(thief, victimId, slot) {
   const now = Date.now();
   const day = today();
   const grantBytes = Math.round(STEAL_PER_GB * GB);
+  const d = db.getDb();
 
   let result;
   try {
-    result = db.getDb().transaction(() => {
+    result = d.transaction(() => {
+      // 0. 校验被偷者有效且未被封禁，且地块处于解锁状态
+      const victim = d.prepare('SELECT id, trust_level, is_blocked FROM users WHERE id = ?').get(victimId);
+      if (!victim || victim.is_blocked) return { error: '无效目标农场' };
+      if (slot >= unlockedPlots(victim)) return { error: '无效地块' };
+
       // 1. 目标作物必须存在且已成熟
-      const row = db.getDb().prepare('SELECT planted_at FROM tg_farm_plots WHERE user_id = ? AND slot = ?').get(victimId, slot);
+      const row = d.prepare('SELECT planted_at FROM tg_farm_plots WHERE user_id = ? AND slot = ?').get(victimId, slot);
       if (!row) return { error: '这块地已经空了' };
       const matureAt = row.planted_at + CROP.hours * 3600 * 1000;
       if (now < matureAt) return { error: '作物还没成熟，偷不了' };
@@ -321,7 +386,7 @@ function steal(thief, victimId, slot) {
 
       // 4. UNIQUE 门闸：同一小偷对同一茬只能偷一次
       try {
-        db.getDb().prepare(
+        d.prepare(
           'INSERT INTO tg_farm_steals (thief_id, victim_id, slot, planted_at, stolen_gb, day, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
         ).run(thief.id, victimId, slot, row.planted_at, STEAL_PER_GB, day, now);
       } catch (_) {
@@ -329,7 +394,7 @@ function steal(thief, victimId, slot) {
       }
 
       // 5. 给小偷加流量（零和：被偷者收获时自动少这部分；无限额用户不累加）
-      db.getDb().prepare('UPDATE users SET traffic_limit = traffic_limit + ? WHERE id = ? AND traffic_limit >= 0').run(grantBytes, thief.id);
+      d.prepare('UPDATE users SET traffic_limit = traffic_limit + ? WHERE id = ? AND traffic_limit >= 0').run(grantBytes, thief.id);
       return { ok: true };
     })();
   } catch (_) {
@@ -338,9 +403,11 @@ function steal(thief, victimId, slot) {
 
   if (result.error) return { ok: false, error: result.error };
   _unfreezeIfNeeded(thief.id);
+  const freshThief = d.prepare('SELECT traffic_limit FROM users WHERE id = ?').get(thief.id);
   return {
     ok: true,
     gainedGb: STEAL_PER_GB,
+    infinite: !!freshThief && freshThief.traffic_limit < 0,
     stealLeftToday: Math.max(0, STEAL_DAILY_LIMIT - stealCountToday(thief.id)),
   };
 }

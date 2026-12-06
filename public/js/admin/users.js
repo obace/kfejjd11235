@@ -11,7 +11,7 @@ async function setTrafficLimit(userId, username, currentLimit) {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
     body: JSON.stringify({ limit: limitGB })
   });
-  if (res.ok) { showToast(limitGB < 0 ? '✅ 已设为无限' : '✅ 已设为 ' + limitGB + ' GB'); setTimeout(() => location.reload(), 500); }
+  if (res.ok) { showToast(limitGB < 0 ? '✅ 已设为无限' : '✅ 已设为 ' + limitGB + ' GB'); if (typeof loadUsers === 'function') loadUsers(window._usersCurrentPage || 1); }
   else showToast('❌ 设置失败');
 }
 
@@ -23,7 +23,7 @@ async function setExpiry(userId, username, currentExpiry) {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
     body: JSON.stringify({ expires_at })
   });
-  if (res.ok) { showToast(input.trim() ? '✅ 已设为 ' + input.trim() : '✅ 已设为永不过期'); loadUsers(); }
+  if (res.ok) { showToast(input.trim() ? '✅ 已设为 ' + input.trim() : '✅ 已设为永不过期'); if (typeof loadUsers === 'function') loadUsers(window._usersCurrentPage || 1); }
   else showToast('❌ 设置失败');
 }
 
@@ -43,7 +43,7 @@ async function applyDefaultTrafficLimit() {
   const d = await res.json().catch(() => ({}));
   if (res.ok && d.ok) {
     showToast('✅ 已覆盖应用到 ' + (d.updated || 0) + ' 个用户');
-    setTimeout(() => location.reload(), 600);
+    if (typeof loadUsers === 'function') loadUsers(1);
   } else {
     showToast('❌ 应用失败');
   }

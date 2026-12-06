@@ -1,7 +1,6 @@
 const express = require('express');
 const db = require('../../services/database');
 const { verifyConnection, sendMail } = require('../../services/mailer');
-const { escapeHtml } = require('../../utils/escapeHtml');
 const { dateKeyInTimeZone, formatDateTimeInTimeZone, parseDateInput, normalizeLegacyLocalSqlToUtc } = require('../../utils/time');
 const { parseIntId } = require('../../utils/validators');
 const { encrypt } = require('../../utils/crypto');
@@ -44,31 +43,92 @@ function resolveLastPatrol(d) {
   return tAudit > tSetting ? fromAudit : fromSetting;
 }
 
+const AUDIT_ACTION_LABELS = {
+  abuse_alert: '节点连接告警',
+  agent_online: 'Agent 上线',
+  agent_offline: 'Agent 离线',
+  panel_start: '面板启动',
+  resource_load_high: '系统高负载告警',
+  user_multi_node_observe: '多节点并发观察',
+  sub_token_auto_reset_ua: '多端超限自动重置订阅',
+  sub_guard_user_tg_notify: '用户风控 TG 提醒',
+  sub_unknown_ua: '未知客户端观察',
+  warn_no_checkin: '未签到预警通知',
+  auto_delete_no_checkin: '未签到自动清理',
+  auto_freeze_no_checkin: '未签到自动冻结',
+  sub_fetch: '拉取 VLESS 订阅',
+  sub6_fetch: '拉取 IPv6 订阅',
+  subhy2_fetch: '拉取 Hy2 订阅',
+  suball_fetch: '拉取聚合订阅',
+  sub_self_reset: '用户自助重置订阅',
+  login: '账号登录',
+  login_nodeloc: 'NodeLoc 登录',
+  logout: '退出登录',
+  user_register: '用户注册',
+  user_register_oauth: 'OAuth 注册',
+  tg_bind: '绑定 Telegram',
+  tg_bind_gift: '绑定 TG 赠流',
+  fortune_draw: '仙姑灵签',
+  set_group: '变更用户组',
+  user_block: '封禁/解封用户',
+  user_freeze: '冻结用户',
+  user_unfreeze: '解冻用户',
+  user_delete: '删除用户',
+  token_reset: '重置用户订阅',
+  traffic_limit: '设置流量限额',
+  set_expiry: '设置到期时间',
+  guard_config: '更新风控配置',
+  automation_config: '更新自动化配置',
+  node_update_basic: '编辑节点信息',
+  node_update_level: '修改节点等级',
+  node_delete: '删除节点',
+  node_add_manual: '手动添加节点',
+  aws_swap_ip: 'AWS 换 IP',
+  aws_auto_bind: 'AWS 智能绑定',
+  aws_bind: '绑定 AWS 实例',
+  default_user_group: '修改默认用户组',
+  node_deploy: '部署节点',
+  node_deploy_ss: '部署 SS 节点',
+  node_deploy_dual: '部署双协议节点',
+  node_deploy_hy2: '部署 Hy2 节点',
+  node_traffic_cap: '节点流量上限',
+  node_update_group: '节点分组标签',
+  logs_clear: '清空日志',
+};
+
+function getAuditActionLabel(action) {
+  const key = String(action || '').trim();
+  return AUDIT_ACTION_LABELS[key] || key || '-';
+}
+
 // 日志
 router.get('/logs', (req, res) => {
-  const page = parseInt(req.query.page) || 1;
-  const type = req.query.type || 'all';
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const rawType = String(req.query.type || 'all').trim();
+  const type = ['system', 'user', 'all'].includes(rawType) ? rawType : 'all';
+  const search = String(req.query.search || '').trim();
   const limit = 50;
   const offset = (page - 1) * limit;
-  const data = db.getAuditLogs(limit, offset, type);
-  // 服务端转义 detail/action 防注入
+  const data = db.getAuditLogs(limit, offset, type, { search });
+  // 返回原始纯文本（前端使用 textContent 渲染，避免双重转义出 &quot; 等字符）
   if (data.rows) {
     data.rows = data.rows.map(r => ({
       ...r,
-      action: escapeHtml(r.action),
-      detail: escapeHtml(r.detail),
-      username: escapeHtml(r.username),
+      action_label: getAuditActionLabel(r.action),
       created_at_display: formatDateTimeInTimeZone(r.created_at, 'Asia/Shanghai'),
     }));
   }
   const pages = Math.max(1, Math.ceil((data.total || 0) / limit));
-  res.json({ ...data, page, limit, pages });
+  res.json({ ...data, type, page, limit, pages });
 });
 
 router.post('/logs/clear', (req, res) => {
-  db.clearAuditLogs();
-  db.addAuditLog(req.user.id, 'logs_clear', '清空日志', req.clientIp || req.ip);
-  res.json({ ok: true });
+  const rawType = String(req.body?.type || 'all').trim();
+  const clearType = ['all', 'system', 'user'].includes(rawType) ? rawType : 'all';
+  const result = db.clearAuditLogs(clearType);
+  const labelMap = { all: '全部日志', system: '系统日志', user: '操作日志' };
+  db.addAuditLog(req.user.id, 'logs_clear', `清空${labelMap[clearType] || '日志'} (${result?.changes ?? 0} 条)`, req.clientIp || req.ip);
+  res.json({ ok: true, cleared: result?.changes ?? 0, type: clearType });
 });
 
 // 通知
@@ -217,7 +277,8 @@ router.get('/sub-stats', (req, res) => {
   const page = parseInt(req.query.page) || 1;
   const sortRaw = String(req.query.sort || 'request');
   const onlyHigh = req.query.high === '1';
-  const cacheKey = `sub-stats:${hours}:${page}:${sortRaw}:${onlyHigh ? 1 : 0}`;
+  const search = String(req.query.q || '').trim().slice(0, 64);
+  const cacheKey = `sub-stats:${hours}:${page}:${sortRaw}:${onlyHigh ? 1 : 0}:${search}`;
   const cached = getCachedAdminStats(cacheKey);
   if (cached) return res.json(cached);
   const limit = 20;
@@ -234,9 +295,15 @@ router.get('/sub-stats', (req, res) => {
   };
   const sort = sortMap[sortRaw] || 'request';
 
-  const data = db.getSubAccessStatsV2(hours, limit, offset, onlyHigh, sort);
-  const hasV2Data = (data.total || 0) > 0;
-  if (hasV2Data && Array.isArray(data.data)) {
+  const data = db.getSubAccessStatsV2(hours, limit, offset, onlyHigh, sort, search);
+  if (Array.isArray(data?.overview?.top_invalid_tokens)) {
+    data.overview.top_invalid_tokens = data.overview.top_invalid_tokens.map((item) => ({
+      ...item,
+      last_access_display: formatDateTimeInTimeZone(item.last_access, 'Asia/Shanghai'),
+    }));
+  }
+  const hasV2Data = (data.total || 0) > 0 || Boolean(search) || Number(data?.overview?.total_requests || 0) > 0;
+  if (Array.isArray(data.data)) {
     data.data = data.data.map((r) => ({
       ...r,
       last_access_display: formatDateTimeInTimeZone(r.last_access, 'Asia/Shanghai'),
@@ -300,10 +367,24 @@ router.get('/sub-stats/:userId/detail', (req, res) => {
   const cached = getCachedAdminStats(cacheKey);
   if (cached) return res.json(cached);
   const detail = db.getSubAccessUserDetailV2(userId, hours);
+  let userStatus = null;
+  try {
+    const u = typeof db.getUserById === 'function' ? db.getUserById(userId) : null;
+    if (u) {
+      userStatus = {
+        id: u.id,
+        username: u.username || '',
+        is_frozen: !!u.is_frozen,
+        is_blocked: !!u.is_blocked,
+        is_admin: !!u.is_admin,
+      };
+    }
+  } catch (_) { /* 测试或精简 mock 环境忽略 */ }
   const hasV2Data = Number(detail?.summary?.request_count || 0) > 0;
   if (hasV2Data) {
     const payload = {
       ...detail,
+      user: userStatus,
       source: 'event',
       summary: {
         ...detail.summary,
@@ -379,10 +460,18 @@ router.get('/security/multi-node-observe', (req, res) => {
   const offset = (page - 1) * limit;
   const overview = db.getUserMultiNodeObserveOverview(hours) || {};
   const rowsData = db.getUserMultiNodeObserveEvents(hours, limit, offset) || { total: 0, rows: [] };
+  const nodeNameMap = new Map();
+  try {
+    const allNodes = typeof db.getAllNodes === 'function' ? db.getAllNodes() : [];
+    for (const n of (allNodes || [])) {
+      nodeNameMap.set(String(n.id), n.name || ('#' + n.id));
+    }
+  } catch (_) { /* 忽略 */ }
   const total = Number(rowsData.total || 0);
   const parsed = (rowsData.rows || []).map((r) => {
     const nodeCount = Number(r.node_count || 0);
     const nodes = String(r.nodes_sample || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const nodeNames = nodes.map((id) => nodeNameMap.get(id) || id);
     const riskLevel = nodeCount >= 4 ? 'high' : 'mid';
     const totalTrafficBytes = Number(r.total_traffic_bytes || 0);
     const totalTrafficMb = (totalTrafficBytes / 1048576).toFixed(1);
@@ -395,6 +484,7 @@ router.get('/security/multi-node-observe', (req, res) => {
       username: r.username || '',
       node_count: nodeCount,
       nodes,
+      node_names: nodeNames,
       risk_level: riskLevel,
       window_seconds: Number(r.window_seconds || 0),
       total_traffic_bytes: totalTrafficBytes,
@@ -423,17 +513,29 @@ router.get('/security/multi-node-observe', (req, res) => {
 });
 
 // 自动化运维配置
+const AUTOMATION_DEFAULTS = {
+  auto_restart_xray: 'true',
+  auto_restart_max: '2',
+  resource_alert_disk: '90',
+  resource_alert_mem: '90',
+  resource_alert_load: '2',
+  resource_alert_cooldown: '60',
+  traffic_exceed_action: 'notify',
+  traffic_exceed_threshold_gb: '20',
+  traffic_exceed_hard_limit_gb: '50',
+  auto_freeze_no_checkin_enabled: 'false',
+  auto_freeze_no_checkin_days: '30',
+  auto_freeze_traffic_enabled: 'false',
+  traffic_alert_enabled: 'false',
+  traffic_alert_threshold_gb: '100',
+};
+
 router.get('/automation-config', (req, res) => {
-  const keys = [
-    'auto_restart_xray', 'auto_restart_max',
-    'resource_alert_disk', 'resource_alert_mem', 'resource_alert_load', 'resource_alert_cooldown',
-    'traffic_exceed_action', 'traffic_exceed_threshold_gb', 'traffic_exceed_hard_limit_gb',
-    'auto_freeze_no_checkin_enabled', 'auto_freeze_no_checkin_days',
-    'auto_freeze_traffic_enabled',
-    'traffic_alert_enabled', 'traffic_alert_threshold_gb',
-  ];
   const cfg = {};
-  for (const k of keys) cfg[k] = db.getSetting(k) || '';
+  for (const [k, defVal] of Object.entries(AUTOMATION_DEFAULTS)) {
+    const raw = db.getSetting(k);
+    cfg[k] = (raw !== undefined && raw !== null && raw !== '') ? raw : defVal;
+  }
   // OPS API Key 只显示前 8 位
   const opsKey = process.env.OPS_API_KEY || '';
   cfg.ops_api_key_preview = opsKey ? opsKey.slice(0, 8) + '...' : '未配置';
@@ -445,26 +547,41 @@ router.post('/automation-config', (req, res) => {
   try {
     const validators = {
       auto_restart_xray: v => v === 'true' || v === 'false' ? v : null,
-      auto_restart_max: v => { const n = parseInt(v, 10); return n >= 0 && n <= 10 ? String(n) : null; },
-      resource_alert_disk: v => { const n = parseFloat(v); return n >= 0 && n <= 100 ? String(n) : null; },
-      resource_alert_mem: v => { const n = parseFloat(v); return n >= 0 && n <= 100 ? String(n) : null; },
-      resource_alert_load: v => { const n = parseFloat(v); return n >= 0 && n <= 100 ? String(n) : null; },
-      resource_alert_cooldown: v => { const n = parseInt(v, 10); return n >= 1 && n <= 1440 ? String(n) : null; },
+      auto_restart_max: v => { const n = parseInt(v, 10); return Number.isFinite(n) && n >= 0 && n <= 10 ? String(n) : null; },
+      resource_alert_disk: v => { const n = parseFloat(v); return Number.isFinite(n) && n >= 0 && n <= 100 ? String(n) : null; },
+      resource_alert_mem: v => { const n = parseFloat(v); return Number.isFinite(n) && n >= 0 && n <= 100 ? String(n) : null; },
+      resource_alert_load: v => { const n = parseFloat(v); return Number.isFinite(n) && n >= 0 && n <= 100 ? String(n) : null; },
+      resource_alert_cooldown: v => { const n = parseInt(v, 10); return Number.isFinite(n) && n >= 1 && n <= 1440 ? String(n) : null; },
       traffic_exceed_action: v => v === 'notify' || v === 'freeze' ? v : null,
-      traffic_exceed_threshold_gb: v => { const n = parseFloat(v); return n >= 1 && n <= 10000 ? String(n) : null; },
-      traffic_exceed_hard_limit_gb: v => { const n = parseFloat(v); return n >= 1 && n <= 10000 ? String(n) : null; },
+      traffic_exceed_threshold_gb: v => { const n = parseFloat(v); return Number.isFinite(n) && n >= 1 && n <= 10000 ? String(n) : null; },
+      traffic_exceed_hard_limit_gb: v => { const n = parseFloat(v); return Number.isFinite(n) && n >= 1 && n <= 10000 ? String(n) : null; },
       auto_freeze_no_checkin_enabled: v => v === 'true' || v === 'false' ? v : null,
-      auto_freeze_no_checkin_days: v => { const n = parseInt(v, 10); return n >= 1 && n <= 365 ? String(n) : null; },
+      auto_freeze_no_checkin_days: v => { const n = parseInt(v, 10); return Number.isFinite(n) && n >= 1 && n <= 365 ? String(n) : null; },
       auto_freeze_traffic_enabled: v => v === 'true' || v === 'false' ? v : null,
       traffic_alert_enabled: v => v === 'true' || v === 'false' ? v : null,
-      traffic_alert_threshold_gb: v => { const n = parseFloat(v); return n >= 1 && n <= 10000 ? String(n) : null; },
+      traffic_alert_threshold_gb: v => { const n = parseFloat(v); return Number.isFinite(n) && n >= 1 && n <= 10000 ? String(n) : null; },
     };
-    for (const [k, v] of Object.entries(req.body)) {
+
+    const nextValues = {};
+    for (const [k, v] of Object.entries(req.body || {})) {
       const validate = validators[k];
       if (!validate) continue;
       const safe = validate(String(v));
-      if (safe !== null) db.setSetting(k, safe);
+      if (safe !== null) nextValues[k] = safe;
     }
+
+    const effAction = nextValues.traffic_exceed_action ?? db.getSetting('traffic_exceed_action') ?? AUTOMATION_DEFAULTS.traffic_exceed_action;
+    const effFreeze = nextValues.auto_freeze_traffic_enabled ?? db.getSetting('auto_freeze_traffic_enabled') ?? AUTOMATION_DEFAULTS.auto_freeze_traffic_enabled;
+    const effThresh = parseFloat(nextValues.traffic_exceed_threshold_gb ?? db.getSetting('traffic_exceed_threshold_gb') ?? AUTOMATION_DEFAULTS.traffic_exceed_threshold_gb);
+    const effHard = parseFloat(nextValues.traffic_exceed_hard_limit_gb ?? db.getSetting('traffic_exceed_hard_limit_gb') ?? AUTOMATION_DEFAULTS.traffic_exceed_hard_limit_gb);
+    if (effFreeze === 'true' && effAction === 'notify' && Number.isFinite(effThresh) && Number.isFinite(effHard) && effHard < effThresh) {
+      return res.status(400).json({ ok: false, error: '硬上限不能小于告警阈值' });
+    }
+
+    for (const [k, safe] of Object.entries(nextValues)) {
+      db.setSetting(k, safe);
+    }
+    try { require('../../services/health').invalidateAutomationSettingsCache(); } catch (_) {}
     db.addAuditLog(req.user.id, 'automation_config', '更新自动化运维配置', req.clientIp || req.ip);
     res.json({ ok: true });
   } catch (err) {
@@ -544,6 +661,7 @@ const GUARD_KEYS = [
   { key: 'guard_behavior_max_uas', default: '4' },
   { key: 'guard_auto_reset_ua_24h_limit', default: '0' },
   { key: 'guard_ua_allowlist', default: '' },
+  { key: 'guard_notify_user_tg', default: 'true' },
 ];
 
 router.get('/guard-config', (req, res) => {

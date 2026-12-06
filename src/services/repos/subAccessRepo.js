@@ -140,6 +140,11 @@ function getSubEventOverview(hours = 24) {
       COUNT(*) as total_requests,
       SUM(CASE WHEN result = 'allow' THEN 1 ELSE 0 END) as allow_requests,
       SUM(CASE WHEN result = 'deny' THEN 1 ELSE 0 END) as deny_requests,
+      SUM(CASE WHEN user_id IS NOT NULL THEN 1 ELSE 0 END) as valid_total_requests,
+      SUM(CASE WHEN user_id IS NOT NULL AND result = 'allow' THEN 1 ELSE 0 END) as valid_allow_requests,
+      SUM(CASE WHEN user_id IS NOT NULL AND result = 'deny' THEN 1 ELSE 0 END) as valid_deny_requests,
+      SUM(CASE WHEN user_id IS NULL AND result = 'deny' THEN 1 ELSE 0 END) as anon_deny_requests,
+      SUM(CASE WHEN reason = 'invalid_token' THEN 1 ELSE 0 END) as invalid_token_requests,
       COUNT(DISTINCT CASE WHEN user_id IS NOT NULL THEN user_id ELSE NULL END) as user_count,
       COUNT(DISTINCT CASE WHEN result = 'deny' AND user_id IS NOT NULL THEN user_id ELSE NULL END) as denied_user_count
     FROM sub_access_event
@@ -148,6 +153,11 @@ function getSubEventOverview(hours = 24) {
     total_requests: 0,
     allow_requests: 0,
     deny_requests: 0,
+    valid_total_requests: 0,
+    valid_allow_requests: 0,
+    valid_deny_requests: 0,
+    anon_deny_requests: 0,
+    invalid_token_requests: 0,
     user_count: 0,
     denied_user_count: 0,
   };
@@ -162,9 +172,28 @@ function getSubEventOverview(hours = 24) {
     LIMIT 8
   `).all(safeHours);
 
+  const topInvalidTokens = _getDb().prepare(`
+    SELECT
+      COALESCE(NULLIF(token_prefix, ''), '-') as token_prefix,
+      COUNT(*) as count,
+      COUNT(DISTINCT NULLIF(ip, '')) as ip_count,
+      MAX(ip) as sample_ip,
+      MAX(created_at) as last_access
+    FROM sub_access_event
+    WHERE created_at > datetime('now', '-' || ? || ' hours')
+      AND user_id IS NULL
+      AND result = 'deny'
+    GROUP BY COALESCE(NULLIF(token_prefix, ''), '-')
+    ORDER BY count DESC, last_access DESC
+    LIMIT 10
+  `).all(safeHours);
+
   const total = Number(base.total_requests || 0);
   const allow = Number(base.allow_requests || 0);
   const deny = Number(base.deny_requests || 0);
+  const validTotal = Number(base.valid_total_requests || 0);
+  const validAllow = Number(base.valid_allow_requests || 0);
+  const validDeny = Number(base.valid_deny_requests || 0);
 
   return {
     total_requests: total,
@@ -172,16 +201,24 @@ function getSubEventOverview(hours = 24) {
     deny_requests: deny,
     allow_rate: total > 0 ? Math.round((allow * 1000) / total) / 10 : 0,
     deny_rate: total > 0 ? Math.round((deny * 1000) / total) / 10 : 0,
+    valid_total_requests: validTotal,
+    valid_allow_requests: validAllow,
+    valid_deny_requests: validDeny,
+    valid_allow_rate: validTotal > 0 ? Math.round((validAllow * 1000) / validTotal) / 10 : 0,
+    anon_deny_requests: Number(base.anon_deny_requests || 0),
+    invalid_token_requests: Number(base.invalid_token_requests || 0),
     user_count: Number(base.user_count || 0),
     denied_user_count: Number(base.denied_user_count || 0),
     deny_reasons: denyReasons,
+    top_invalid_tokens: topInvalidTokens,
   };
 }
 
-function getSubAccessStatsV2(hours = 24, limit = 20, offset = 0, onlyHigh = false, sort = 'request') {
+function getSubAccessStatsV2(hours = 24, limit = 20, offset = 0, onlyHigh = false, sort = 'request', search = '') {
   const safeHours = toPosInt(hours, 24, 1, 24 * 365);
   const safeLimit = toPosInt(limit, 20, 1, 200);
   const safeOffset = toPosInt(offset, 0, 0, 1000000);
+  const safeSearch = String(search || '').trim().slice(0, 64);
   const orderMap = {
     request: 'request_count DESC',
     success: 'ok_count DESC',
@@ -193,15 +230,31 @@ function getSubAccessStatsV2(hours = 24, limit = 20, offset = 0, onlyHigh = fals
   };
   const orderBy = orderMap[sort] || orderMap.request;
 
+  let searchClause = '';
+  const queryParams = { hours: safeHours, limit: safeLimit, offset: safeOffset };
+  if (safeSearch) {
+    queryParams.likeSearch = '%' + safeSearch + '%';
+    if (/^\d+$/.test(safeSearch)) {
+      queryParams.exactUserId = parseInt(safeSearch, 10);
+      searchClause = ' AND (e.user_id = @exactUserId OR u.username LIKE @likeSearch COLLATE NOCASE)';
+    } else {
+      searchClause = ' AND u.username LIKE @likeSearch COLLATE NOCASE';
+    }
+  }
+
   const baseWhere = `
     WHERE e.created_at > datetime('now', '-' || @hours || ' hours')
       AND e.user_id IS NOT NULL
+      ${searchClause}
   `;
+  // 与 buildRiskLevel() 的 high 判定保持严格一致
   const havingClause = onlyHigh
     ? `
-      HAVING COUNT(*) >= 150
-         OR COUNT(DISTINCT e.ip) >= 8
-         OR SUM(CASE WHEN e.result = 'deny' THEN 1 ELSE 0 END) >= 20
+      HAVING COUNT(*) >= 200
+         OR SUM(CASE WHEN e.result = 'deny' THEN 1 ELSE 0 END) >= 40
+         OR (COUNT(*) > 0 AND 1.0 * SUM(CASE WHEN e.result = 'deny' THEN 1 ELSE 0 END) / COUNT(*) >= 0.5)
+         OR COUNT(DISTINCT e.ip) >= 10
+         OR COUNT(DISTINCT NULLIF(e.ua, '')) >= 8
     `
     : '';
 
@@ -209,11 +262,12 @@ function getSubAccessStatsV2(hours = 24, limit = 20, offset = 0, onlyHigh = fals
     SELECT COUNT(*) as total FROM (
       SELECT e.user_id
       FROM sub_access_event e
+      LEFT JOIN users u ON u.id = e.user_id
       ${baseWhere}
       GROUP BY e.user_id
       ${havingClause}
     )
-  `).get({ hours: safeHours }) || { total: 0 };
+  `).get(queryParams) || { total: 0 };
 
   const rows = _getDb().prepare(`
     SELECT
@@ -245,11 +299,7 @@ function getSubAccessStatsV2(hours = 24, limit = 20, offset = 0, onlyHigh = fals
     ${havingClause}
     ORDER BY ${orderBy}
     LIMIT @limit OFFSET @offset
-  `).all({
-    hours: safeHours,
-    limit: safeLimit,
-    offset: safeOffset,
-  });
+  `).all(queryParams);
 
   const data = rows.map((r) => {
     const requestCount = Number(r.request_count || 0);

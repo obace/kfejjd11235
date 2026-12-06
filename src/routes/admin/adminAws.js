@@ -36,10 +36,27 @@ router.get('/aws/config', (req, res) => {
     accounts: accounts.map(a => ({
       id: a.id, name: a.name, defaultRegion: a.default_region,
       socks5_host: a.socks5_host, socks5_port: a.socks5_port,
+      hasSocksAuth: Boolean(a.socks5_user || a.socks5_pass),
       enabled: !!a.enabled,
       accessKeyMasked: a.access_key ? a.access_key.substring(0, 4) + '***' + a.access_key.slice(-4) : ''
     }))
   });
+});
+
+router.get('/aws/bindings', (req, res) => {
+  const nodes = db.getAllNodes()
+    .filter(n => !n.is_manual)
+    .map(n => ({
+      id: n.id,
+      name: n.name,
+      host: n.host,
+      protocol: n.protocol || 'vless',
+      aws_instance_id: n.aws_instance_id || null,
+      aws_type: n.aws_type || null,
+      aws_region: n.aws_region || null,
+      aws_account_id: n.aws_account_id || null,
+    }));
+  res.json({ ok: true, nodes });
 });
 
 router.post('/aws/config', (req, res) => {
@@ -65,16 +82,31 @@ router.put('/aws/config/:id', (req, res) => {
   if (!id) return res.status(400).json({ error: '参数错误' });
   const current = db.getAwsAccountById(id);
   if (!current) return res.status(404).json({ error: '账号不存在' });
-  const { name, socks5Url } = req.body || {};
-  const updates = { name: name || current.name };
+  const { name, socks5Url, accessKey, secretKey, enabled, clearSocksAuth } = req.body || {};
+  const updates = { name: (name && String(name).trim()) || current.name };
+  if (accessKey && String(accessKey).trim()) updates.access_key = String(accessKey).trim();
+  if (secretKey && String(secretKey).trim()) updates.secret_key = String(secretKey).trim();
+  if (typeof enabled === 'boolean') updates.enabled = enabled ? 1 : 0;
+
   if (socks5Url !== undefined) {
+    const trimmedSocks = String(socks5Url || '').trim();
     let socks;
     try {
-      socks = socks5Url === '' ? { host: null, port: 1080, user: null, pass: null } : parseSocks5Url(socks5Url);
+      socks = trimmedSocks === '' ? { host: null, port: 1080, user: null, pass: null } : parseSocks5Url(trimmedSocks);
     } catch (e) {
       return res.status(400).json({ error: `SOCKS5 URL 格式错误: ${e.message}` });
     }
-    Object.assign(updates, { socks5_host: socks.host, socks5_port: socks.port, socks5_user: socks.user, socks5_pass: socks.pass });
+    // 编辑账号回显不含密码时，若仅修改账号名/同主机端口且未显式清空，保留原有 SOCKS5 认证凭据
+    const sameEndpoint = trimmedSocks !== ''
+      && socks.host === current.socks5_host
+      && Number(socks.port || 1080) === Number(current.socks5_port || 1080);
+    const keepExistingAuth = sameEndpoint && socks.user === null && socks.pass === null && !clearSocksAuth;
+    Object.assign(updates, {
+      socks5_host: socks.host,
+      socks5_port: socks.port,
+      socks5_user: keepExistingAuth ? current.socks5_user : socks.user,
+      socks5_pass: keepExistingAuth ? current.socks5_pass : socks.pass,
+    });
   }
   db.updateAwsAccount(id, updates);
   clearAwsInstancesCache();
@@ -121,7 +153,7 @@ router.post('/aws/socks-test', async (req, res) => {
     });
     res.json({ ok: true, ip });
   } catch (e) {
-    res.status(500).json({ error: '代理验证失败' });
+    res.status(500).json({ error: `代理验证失败: ${e?.message || '未知错误'}` });
   }
 });
 
@@ -178,7 +210,8 @@ router.post('/nodes/:id/swap-ip', async (req, res) => {
     return await executeNodeSwapIp(req, res, node, node.aws_instance_id, node.aws_type, node.aws_region, node.aws_account_id);
   } catch (e) {
     logger.error({ err: e }, 'AWS 换 IP 失败');
-    return res.status(500).json({ error: '换 IP 失败' });
+    const errMsg = typeof aws.formatAwsError === 'function' ? aws.formatAwsError(e, '换 IP 失败') : (e?.message || '换 IP 失败');
+    return res.status(500).json({ error: errMsg });
   }
 });
 
@@ -238,7 +271,7 @@ router.post('/aws/start', async (req, res) => {
     clearAwsInstancesCache();
     db.addAuditLog(req.user.id, 'aws_start', `开机: ${instanceId} (${type})`, req.clientIp || req.ip);
     res.json({ ok: true });
-  } catch (e) { logger.error({ err: e }, 'AWS 开机失败'); res.status(500).json({ error: '开机操作失败' }); }
+  } catch (e) { logger.error({ err: e }, 'AWS 开机失败'); res.status(500).json({ error: typeof aws.formatAwsError === 'function' ? aws.formatAwsError(e, '开机操作失败') : '开机操作失败' }); }
 });
 
 router.post('/aws/stop', async (req, res) => {
@@ -250,7 +283,7 @@ router.post('/aws/stop', async (req, res) => {
     clearAwsInstancesCache();
     db.addAuditLog(req.user.id, 'aws_stop', `关机: ${instanceId} (${type})`, req.clientIp || req.ip);
     res.json({ ok: true });
-  } catch (e) { logger.error({ err: e }, 'AWS 关机失败'); res.status(500).json({ error: '关机操作失败' }); }
+  } catch (e) { logger.error({ err: e }, 'AWS 关机失败'); res.status(500).json({ error: typeof aws.formatAwsError === 'function' ? aws.formatAwsError(e, '关机操作失败') : '关机操作失败' }); }
 });
 
 router.post('/aws/terminate', async (req, res) => {
@@ -262,26 +295,37 @@ router.post('/aws/terminate', async (req, res) => {
     clearAwsInstancesCache();
     db.addAuditLog(req.user.id, 'aws_terminate', `终止实例: ${instanceId} (${type})`, req.clientIp || req.ip);
     res.json({ ok: true });
-  } catch (e) { logger.error({ err: e }, 'AWS 终止实例失败'); res.status(500).json({ error: '终止实例失败' }); }
+  } catch (e) { logger.error({ err: e }, 'AWS 终止实例失败'); res.status(500).json({ error: typeof aws.formatAwsError === 'function' ? aws.formatAwsError(e, '终止实例失败') : '终止实例失败' }); }
 });
 
 router.post('/aws/swap-ip', async (req, res) => {
   const { instanceId, type, region, accountId } = req.body;
   if (!instanceId) return res.status(400).json({ error: '缺少 instanceId' });
+  const reqAccId = accountId ? parseInt(accountId, 10) : null;
   const allNodes = db.getAllNodes();
-  const node = allNodes.find(n => n.aws_instance_id === instanceId);
+  const node = allNodes.find((n) => {
+    if (n.aws_instance_id !== instanceId) return false;
+    if (region && n.aws_region && n.aws_region !== region) return false;
+    if (reqAccId && n.aws_account_id && Number(n.aws_account_id) !== reqAccId) return false;
+    if (type && n.aws_type && n.aws_type !== type) return false;
+    return true;
+  });
   try {
     if (node) {
-      return await executeNodeSwapIp(req, res, node, instanceId, type, region, accountId ? parseInt(accountId) : undefined);
+      return await executeNodeSwapIp(req, res, node, instanceId, type || node.aws_type, region || node.aws_region, reqAccId || node.aws_account_id);
     } else {
       let result;
-      if (type === 'lightsail') result = await aws.swapLightsailIp(instanceId, region, accountId ? parseInt(accountId) : undefined);
-      else result = await aws.swapEC2Ip(instanceId, region, accountId ? parseInt(accountId) : undefined);
+      if (type === 'lightsail') result = await aws.swapLightsailIp(instanceId, region, reqAccId || undefined);
+      else result = await aws.swapEC2Ip(instanceId, region, reqAccId || undefined);
       clearAwsInstancesCache();
       db.addAuditLog(req.user.id, 'aws_swap_ip', `换IP: ${instanceId} ${result.oldIp} → ${result.newIp}`, req.clientIp || req.ip);
       res.json({ success: true, newIp: result.newIp, oldIp: result.oldIp });
     }
-  } catch (e) { logger.error({ err: e }, 'AWS 换 IP 失败'); res.status(500).json({ error: '换 IP 操作失败' }); }
+  } catch (e) {
+    logger.error({ err: e }, 'AWS 换 IP 失败');
+    const errMsg = typeof aws.formatAwsError === 'function' ? aws.formatAwsError(e, '换 IP 操作失败') : (e?.message || '换 IP 操作失败');
+    res.status(500).json({ error: errMsg });
+  }
 });
 
 router.post('/aws/launch-and-deploy', async (req, res) => {
@@ -332,6 +376,9 @@ router.post('/aws/launch-and-deploy', async (req, res) => {
       if (type === 'lightsail') {
         try { await aws.openLightsailPort(instanceId, newNode.port, region, parseInt(accountId)); }
         catch (e) { logger.warn({ err: e, instanceId, port: newNode.port }, '[一键部署] Lightsail 放行端口失败'); }
+      } else if (typeof aws.openEc2Port === 'function') {
+        try { await aws.openEc2Port(instanceId, newNode.port, region, parseInt(accountId)); }
+        catch (e) { logger.warn({ err: e, instanceId, port: newNode.port }, '[一键部署] EC2 放行端口失败'); }
       }
       try { await aws.tagInstance(instanceId, { Name: newNode.name }, type, region, parseInt(accountId)); }
       catch (e) { logger.warn({ err: e, instanceId, nodeId: newNode.id }, '[一键部署] 打标签失败'); }
@@ -361,8 +408,11 @@ router.post('/aws/auto-bind', asyncHandler(async (req, res) => {
     .sort((a, b) => (protoRank[a.protocol] ?? 3) - (protoRank[b.protocol] ?? 3));
   if (!unboundNodes.length) return res.json({ ok: true, bound: 0, details: [] });
 
-  // 记录已绑定的实例 ID，确保同一实例仅绑定一个主节点（同机其余节点换 IP 时由 peerNodes 联动）
-  const boundInstanceIds = new Set(allNodes.filter(n => n.aws_instance_id).map(n => n.aws_instance_id));
+  // 按 accountId:region:instanceId 组合去重，避免跨账号/跨区 Lightsail 同名实例误判碰撞
+  const makeInstanceKey = (accId, reg, instId) => `${accId || ''}|${reg || ''}|${instId || ''}`;
+  const boundInstanceKeys = new Set(
+    allNodes.filter(n => n.aws_instance_id).map(n => makeInstanceKey(n.aws_account_id, n.aws_region, n.aws_instance_id))
+  );
 
   // 构建 IP → 实例映射
   const ipMap = new Map();
@@ -382,8 +432,10 @@ router.post('/aws/auto-bind', asyncHandler(async (req, res) => {
   const details = [];
   for (const node of unboundNodes) {
     const match = ipMap.get(node.host) || ipMap.get(node.ssh_host);
-    if (!match || boundInstanceIds.has(match.instanceId)) continue;
-    boundInstanceIds.add(match.instanceId);
+    if (!match) continue;
+    const matchKey = makeInstanceKey(match.accountId, match.region, match.instanceId);
+    if (boundInstanceKeys.has(matchKey)) continue;
+    boundInstanceKeys.add(matchKey);
     db.updateNode(node.id, {
       aws_instance_id: match.instanceId,
       aws_type: match.type,

@@ -126,3 +126,70 @@ test('GET /logs and /sub-stats include display fields', async (t) => {
     assert.equal(detail.timeline[0].time_display, '2026-02-28 00:30');
   });
 });
+
+test('GET/POST /automation-config returns defaults and rejects hard limit < threshold', async (t) => {
+  const express = require('express');
+  const store = new Map();
+  const mockDb = {
+    getSetting: (k) => store.get(k),
+    setSetting: (k, v) => store.set(k, v),
+    addAuditLog: () => {},
+  };
+  const routePath = require.resolve('../src/routes/admin/adminSettings');
+  const dbPath = require.resolve('../src/services/database');
+  const prevRoute = require.cache[routePath];
+  const prevDb = require.cache[dbPath];
+  delete require.cache[routePath];
+  require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: mockDb };
+  try {
+    const router = require('../src/routes/admin/adminSettings');
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => { req.user = { id: 1, is_admin: 1 }; next(); });
+    app.use('/admin/api', router);
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const port = server.address().port;
+
+    const getRes = await fetch(`http://127.0.0.1:${port}/admin/api/automation-config`);
+    assert.equal(getRes.status, 200);
+    const getCfg = await getRes.json();
+    assert.equal(getCfg.auto_restart_xray, 'true');
+    assert.equal(getCfg.resource_alert_load, '2');
+
+    const badRes = await fetch(`http://127.0.0.1:${port}/admin/api/automation-config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        auto_freeze_traffic_enabled: 'true',
+        traffic_exceed_action: 'notify',
+        traffic_exceed_threshold_gb: '100',
+        traffic_exceed_hard_limit_gb: '50',
+      }),
+    });
+    assert.equal(badRes.status, 400);
+    const badJson = await badRes.json();
+    assert.equal(badJson.ok, false);
+
+    const okRes = await fetch(`http://127.0.0.1:${port}/admin/api/automation-config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        auto_restart_xray: 'false',
+        auto_restart_max: '4',
+        resource_alert_load: '6.5',
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(store.get('auto_restart_xray'), 'false');
+    assert.equal(store.get('auto_restart_max'), '4');
+    assert.equal(store.get('resource_alert_load'), '6.5');
+  } finally {
+    delete require.cache[routePath];
+    if (prevRoute) require.cache[routePath] = prevRoute;
+    if (prevDb) require.cache[dbPath] = prevDb;
+    else delete require.cache[dbPath];
+  }
+});

@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { toSqlUtc } = require('../../utils/time');
+const { toSqlUtc, dateKeyInTimeZone, dateKeyDaysAgo } = require('../../utils/time');
 const logger = require('../logger');
 
 let _getDb, _getSetting, _addAuditLog, _ensureUserHasAllNodeUuids, _onUserCreated, _notify;
@@ -419,16 +419,69 @@ function escapeLikePattern(s) {
   return String(s == null ? '' : s).replace(/[\\%_]/g, '\\$&');
 }
 
-function getAllUsersPaged(limit = 20, offset = 0, search = '', sortBy = 'total_traffic', sortDir = 'DESC') {
-  const escSearch = escapeLikePattern(search);
-  const where = search ? "WHERE (u.username LIKE '%' || @search || '%' ESCAPE '\\' OR u.name LIKE '%' || @search || '%' ESCAPE '\\')" : '';
+function sanitizePublicUserRow(row) {
+  if (!row || typeof row !== 'object') return row;
+  const copy = { ...row };
+  delete copy.password_hash;
+  delete copy.sub_token;
+  delete copy.tg_bind_token;
+  return copy;
+}
+
+function getAllUsersPaged(limit = 20, offset = 0, search = '', sortBy = 'total_traffic', sortDir = 'DESC', statusFilter = '') {
+  const d = _getDb();
+  const cols = new Set(d.prepare('PRAGMA table_info(users)').all().map(c => c.name));
+  const rawSearch = String(search || '').trim();
+  const escSearch = escapeLikePattern(rawSearch);
+  const conditions = [];
+  const params = { limit, offset, search: escSearch, rawSearch, nowSql: toSqlUtc() };
+
+  if (rawSearch) {
+    const orParts = [
+      "u.username LIKE '%' || @search || '%' ESCAPE '\\'",
+      "COALESCE(u.name, '') LIKE '%' || @search || '%' ESCAPE '\\'",
+    ];
+    if (cols.has('email')) {
+      orParts.push("COALESCE(u.email, '') LIKE '%' || @search || '%' ESCAPE '\\'");
+    }
+    if (/^\d+$/.test(rawSearch)) {
+      params.exactId = parseInt(rawSearch, 10);
+      orParts.push('u.id = @exactId');
+      if (cols.has('telegram_id')) {
+        orParts.push("CAST(u.telegram_id AS TEXT) = @rawSearch");
+      }
+    }
+    conditions.push('(' + orParts.join(' OR ') + ')');
+  }
+
+  const sf = String(statusFilter || '').trim();
+  if (sf === 'blocked') {
+    conditions.push('u.is_blocked = 1');
+  } else if (sf === 'frozen') {
+    conditions.push('u.is_frozen = 1');
+  } else if (sf === 'admin') {
+    conditions.push('u.is_admin = 1');
+  } else if (sf === 'expired' && cols.has('expires_at')) {
+    conditions.push('u.expires_at IS NOT NULL AND u.expires_at < @nowSql');
+  } else if (sf === 'exhausted') {
+    conditions.push('u.traffic_limit >= 0 AND MAX(0, COALESCE(tut.total_up, 0) + COALESCE(tut.total_down, 0) - COALESCE(tut.free_bytes, 0)) >= u.traffic_limit');
+  } else if (sf === 'normal') {
+    conditions.push('u.is_blocked = 0 AND u.is_frozen = 0');
+    if (cols.has('expires_at')) {
+      conditions.push('(u.expires_at IS NULL OR u.expires_at >= @nowSql)');
+    }
+  }
+
+  const where = conditions.length > 0 ? ('WHERE ' + conditions.join(' AND ')) : '';
   const allowedSorts = {
     id: 'u.id', username: 'u.username', trust_level: 'u.trust_level',
-    total_traffic: 'total_traffic', expires_at: 'u.expires_at', last_login: 'u.last_login'
+    total_traffic: 'total_traffic', expires_at: cols.has('expires_at') ? 'u.expires_at' : 'u.id',
+    last_login: 'u.last_login',
   };
   const orderCol = allowedSorts[sortBy] || 'total_traffic';
   const dir = sortDir === 'ASC' ? 'ASC' : 'DESC';
-  const rows = _getDb().prepare(`
+
+  const rows = d.prepare(`
     SELECT u.*,
       COALESCE(tut.total_up, 0) + COALESCE(tut.total_down, 0) as total_traffic,
       COALESCE(tut.free_bytes, 0) as free_bytes
@@ -437,8 +490,15 @@ function getAllUsersPaged(limit = 20, offset = 0, search = '', sortBy = 'total_t
     ${where}
     ORDER BY ${orderCol} ${dir}
     LIMIT @limit OFFSET @offset
-  `).all({ limit, offset, search: escSearch });
-  const total = _getDb().prepare(`SELECT COUNT(*) as c FROM users u ${where}`).get({ search: escSearch }).c;
+  `).all(params).map(sanitizePublicUserRow);
+
+  const total = d.prepare(`
+    SELECT COUNT(*) as c
+    FROM users u
+    LEFT JOIN traffic_user_total tut ON u.id = tut.user_id
+    ${where}
+  `).get(params).c;
+
   return { rows, total };
 }
 
@@ -474,21 +534,35 @@ function unfreezeUser(id) {
 }
 
 // 获取即将因未签到被删除的预警用户列表（默认 29 天未签到，即 30 天规则的前 1 天）
-function getNoCheckinUsersForWarning(days = 30) {
-  if (days <= 1) return [];
-  const warnDays = days - 1;
-  const deleteCutoff = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
-  const warnCutoff = new Date(Date.now() - warnDays * 86400000).toISOString().slice(0, 10);
+function resolveNoCheckinBaseDate(u) {
+  if (u?.last_checkin) return String(u.last_checkin).slice(0, 10);
+  const createdKey = u?.created_at ? dateKeyInTimeZone(u.created_at, 'Asia/Shanghai') : '';
+  const bindKey = u?.tg_bind_at ? dateKeyInTimeZone(u.tg_bind_at, 'Asia/Shanghai') : '';
+  if (createdKey && bindKey) return bindKey > createdKey ? bindKey : createdKey;
+  return bindKey || createdKey || '';
+}
 
-  const users = _getDb().prepare(`
-    SELECT u.id, u.username, u.telegram_id, u.created_at,
-      (SELECT MAX(date) FROM tg_checkin WHERE user_id = u.id) AS last_checkin
+function queryBoundUsersForNoCheckin(extraCols = '') {
+  const cols = extraCols ? ', ' + extraCols : '';
+  return _getDb().prepare(`
+    SELECT u.id, u.username, u.created_at${cols},
+      (SELECT MAX(date) FROM tg_checkin WHERE user_id = u.id) AS last_checkin,
+      (SELECT MAX(created_at) FROM audit_log WHERE user_id = u.id AND action IN ('tg_bind', 'tg_bind_gift')) AS tg_bind_at
     FROM users u
     WHERE u.is_admin = 0
       AND u.telegram_id IS NOT NULL
       AND u.telegram_id != ''
-  `).all().filter(u => {
-    const baseDate = u.last_checkin || String(u.created_at || '').slice(0, 10);
+  `).all();
+}
+
+function getNoCheckinUsersForWarning(days = 30) {
+  if (days <= 1) return [];
+  const warnDays = days - 1;
+  const deleteCutoff = dateKeyDaysAgo(days, 'Asia/Shanghai');
+  const warnCutoff = dateKeyDaysAgo(warnDays, 'Asia/Shanghai');
+
+  const users = queryBoundUsersForNoCheckin('u.telegram_id').filter(u => {
+    const baseDate = resolveNoCheckinBaseDate(u);
     return baseDate && baseDate >= deleteCutoff && baseDate <= warnCutoff;
   });
 
@@ -503,18 +577,11 @@ function getNoCheckinUsersForWarning(days = 30) {
   return users.filter(u => !checkLogStmt.get(u.id));
 }
 
-// 删除超过 days 天未在 TG 签到的已绑定 TG 用户（从未签到的按注册日期起算；未绑定 TG 的用户跳过）
+// 删除超过 days 天未在 TG 签到的已绑定 TG 用户（按上海日期计算；从未签到的按注册/绑定 TG 较晚者起算）
 function autoDeleteNoCheckinUsers(days = 30) {
-  const cutoffDate = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
-  const users = _getDb().prepare(`
-    SELECT u.id, u.username, u.created_at,
-      (SELECT MAX(date) FROM tg_checkin WHERE user_id = u.id) AS last_checkin
-    FROM users u
-    WHERE u.is_admin = 0
-      AND u.telegram_id IS NOT NULL
-      AND u.telegram_id != ''
-  `).all().filter(u => {
-    const baseDate = u.last_checkin || String(u.created_at || '').slice(0, 10);
+  const cutoffDate = dateKeyDaysAgo(days, 'Asia/Shanghai');
+  const users = queryBoundUsersForNoCheckin().filter(u => {
+    const baseDate = resolveNoCheckinBaseDate(u);
     return baseDate && baseDate < cutoffDate;
   });
   const deleted = [];

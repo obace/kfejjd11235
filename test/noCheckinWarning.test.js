@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Database = require('better-sqlite3');
 const userRepo = require('../src/services/repos/userRepo');
+const { dateKeyDaysAgo, toSqlUtc } = require('../src/utils/time');
 
 if (!process.env.SESSION_SECRET) {
   process.env.SESSION_SECRET = 'test-secret';
@@ -55,10 +56,9 @@ test('getNoCheckinUsersForWarning: 正确识别第29天未签到用户与防重'
     onUserCreated: () => {}
   });
 
-  const now = Date.now();
-  const d10 = new Date(now - 10 * 86400000).toISOString().slice(0, 10);
-  const d29 = new Date(now - 29 * 86400000).toISOString().slice(0, 10);
-  const d31 = new Date(now - 31 * 86400000).toISOString().slice(0, 10);
+  const d10 = dateKeyDaysAgo(10, 'Asia/Shanghai');
+  const d29 = dateKeyDaysAgo(29, 'Asia/Shanghai');
+  const d31 = dateKeyDaysAgo(31, 'Asia/Shanghai');
 
   // 用户1: 活跃用户（10天前签到）
   db.prepare("INSERT INTO users (id, username, telegram_id, is_admin) VALUES (1, 'u_active', '1001', 0)").run();
@@ -93,5 +93,43 @@ test('getNoCheckinUsersForWarning: 正确识别第29天未签到用户与防重'
   const warnListAfter = userRepo.getNoCheckinUsersForWarning(30);
   assert.equal(warnListAfter.length, 0, '已发送过预警的用户在防重窗口内应被过滤');
 
+  db.close();
+});
+
+test('autoDeleteNoCheckinUsers: 老用户新绑定 TG 后按绑定日算宽限期，不会被误删', () => {
+  const db = createTestDb();
+  db.exec(`
+    CREATE TABLE sub_access_log (user_id INTEGER);
+    CREATE TABLE sub_access_event (user_id INTEGER);
+    CREATE TABLE user_multi_node_observe_event (user_id INTEGER);
+    CREATE TABLE user_node_uuid (user_id INTEGER);
+    CREATE TABLE traffic (user_id INTEGER);
+    CREATE TABLE traffic_daily (user_id INTEGER);
+    CREATE TABLE traffic_user_total (user_id INTEGER);
+  `);
+  userRepo.init({
+    getDb: () => db,
+    getSetting: () => 'true',
+    addAuditLog: () => {},
+    ensureUserHasAllNodeUuids: () => {},
+    onUserCreated: () => {}
+  });
+
+  const oldCreatedAt = toSqlUtc(new Date(Date.now() - 45 * 86400000));
+  const freshBindAt = toSqlUtc(new Date());
+
+  // 老用户 1: 45天前注册，今天刚绑定 TG，尚未签到 -> 不应被删除
+  db.prepare("INSERT INTO users (id, username, telegram_id, created_at, is_admin) VALUES (1, 'u_new_bind', '2001', ?, 0)").run(oldCreatedAt);
+  db.prepare("INSERT INTO audit_log (user_id, action, detail, ip, created_at) VALUES (1, 'tg_bind', '绑定 TG', 'tg_bind', ?)").run(freshBindAt);
+
+  // 老用户 2: 45天前注册且当时就绑定过 TG，从未签到 -> 应被删除
+  db.prepare("INSERT INTO users (id, username, telegram_id, created_at, is_admin) VALUES (2, 'u_really_old', '2002', ?, 0)").run(oldCreatedAt);
+  db.prepare("INSERT INTO audit_log (user_id, action, detail, ip, created_at) VALUES (2, 'tg_bind', '绑定 TG', 'tg_bind', ?)").run(oldCreatedAt);
+
+  const deleted = userRepo.autoDeleteNoCheckinUsers(30);
+  assert.equal(deleted.length, 1);
+  assert.equal(deleted[0].username, 'u_really_old');
+  const remaining = db.prepare('SELECT username FROM users').all();
+  assert.deepEqual(remaining.map(r => r.username), ['u_new_bind']);
   db.close();
 });

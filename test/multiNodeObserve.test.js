@@ -168,3 +168,80 @@ test('GET /security/multi-node-observe returns full overview and paged rows cont
     assert.ok(String(data.data[0].time_display).startsWith('2026-02-28 00:30'));
   });
 });
+
+test('trackConcurrentNodeUsage filters url-test probes, decays sliding window, and catches true multi-host concurrency', () => {
+  const dbService = require('../src/services/database');
+  const health = require('../src/services/health');
+  const origGetAllNodes = dbService.getAllNodes;
+  const origGetUserById = dbService.getUserById;
+  const origAddEvent = dbService.addUserMultiNodeObserveEvent;
+  const origAddAudit = dbService.addAuditLog;
+
+  const events = [];
+  try {
+    const nodes = [
+      { id: 1, name: 'HK-1', host: '1.1.1.1', ssh_host: '1.1.1.1', protocol: 'hy2' },
+      { id: 2, name: 'HK-1-SS', host: '1.1.1.1', ssh_host: '1.1.1.1', protocol: 'ss' },
+      { id: 3, name: 'JP-1', host: '2.2.2.2', ssh_host: '2.2.2.2', protocol: 'hy2' },
+      { id: 4, name: 'SG-1', host: '3.3.3.3', ssh_host: '3.3.3.3', protocol: 'hy2' },
+    ];
+    dbService.getAllNodes = () => nodes;
+    dbService.getUserById = (id) => ({ id, username: 'tester' });
+    dbService.addUserMultiNodeObserveEvent = (ev) => events.push(ev);
+    dbService.addAuditLog = () => {};
+
+    health._test.resetOnlineCache();
+    const { trackConcurrentNodeUsage, flushBufferedHealthWrites } = health._test;
+    const base = Date.now() - 400_000;
+
+    // 场景 1: 单节点大流量 (60MB) + 另 2 个节点仅有测速小流量 (10KB/次 持续多轮)，不应触发并发误报
+    for (let i = 0; i < 6; i++) {
+      const uids = new Map([[1, new Set([101])], [3, new Set([101])], [4, new Set([101])]]);
+      const traffic = new Map([
+        [1, new Map([[101, 15 * 1048576]])],
+        [3, new Map([[101, 10240]])],
+        [4, new Map([[101, 10240]])],
+      ]);
+      trackConcurrentNodeUsage(uids, traffic, base + i * 20_000);
+    }
+    flushBufferedHealthWrites();
+    assert.equal(events.length, 0);
+
+    // 场景 2: 同机双协议 (node 1 和 2 同 ssh_host=1.1.1.1) + node 3 共 2 台物理机达标，不应触发 (>=3 物理机)
+    const t2 = base + 300_000;
+    trackConcurrentNodeUsage(
+      new Map([[1, new Set([102])], [2, new Set([102])], [3, new Set([102])]]),
+      new Map([
+        [1, new Map([[102, 20 * 1048576]])],
+        [2, new Map([[102, 20 * 1048576]])],
+        [3, new Map([[102, 20 * 1048576]])],
+      ]),
+      t2
+    );
+    flushBufferedHealthWrites();
+    assert.equal(events.length, 0);
+
+    // 场景 3: 120s 窗口内 3 台物理机各自 >= 2MB 且合计 >= 50MB，应精准触发 1 次并重算正确流量
+    trackConcurrentNodeUsage(
+      new Map([[1, new Set([103])], [3, new Set([103])], [4, new Set([103])]]),
+      new Map([
+        [1, new Map([[103, 30 * 1048576]])],
+        [3, new Map([[103, 15 * 1048576]])],
+        [4, new Map([[103, 10 * 1048576]])],
+      ]),
+      t2
+    );
+    flushBufferedHealthWrites();
+    assert.equal(events.length, 1);
+    assert.equal(events[0].userId, 103);
+    assert.equal(events[0].nodeCount, 3);
+    assert.equal(events[0].windowSeconds, 120);
+    assert.equal(events[0].totalTrafficBytes, 55 * 1048576);
+  } finally {
+    dbService.getAllNodes = origGetAllNodes;
+    dbService.getUserById = origGetUserById;
+    dbService.addUserMultiNodeObserveEvent = origAddEvent;
+    dbService.addAuditLog = origAddAudit;
+    health._test.resetOnlineCache();
+  }
+});

@@ -292,6 +292,8 @@ function initTables() {
     CREATE INDEX IF NOT EXISTS idx_traffic_daily_user_date ON traffic_daily(user_id, date);
     CREATE INDEX IF NOT EXISTS idx_traffic_daily_node ON traffic_daily(node_id);
     CREATE INDEX IF NOT EXISTS idx_traffic_daily_date ON traffic_daily(date);
+    CREATE INDEX IF NOT EXISTS idx_traffic_daily_date_cov ON traffic_daily(date, user_id, node_id, uplink, downlink);
+    CREATE INDEX IF NOT EXISTS idx_traffic_daily_node_cov ON traffic_daily(node_id, uplink, downlink);
     CREATE INDEX IF NOT EXISTS idx_traffic_user_total_traffic ON traffic_user_total(total_up, total_down);
     CREATE INDEX IF NOT EXISTS idx_tg_checkin_user_date ON tg_checkin(user_id, date);
     CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at);
