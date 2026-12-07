@@ -1017,22 +1017,6 @@ function updateFromAgentReport(nodeId, reportData) {
   if (!serviceAlive) {
     status = 0;
     remark = `🔴 ${serviceName} 离线 (Agent)`;
-  } else if (node.remark && node.remark.includes('单向被墙')) {
-    // 已被国内探针标记为单向被墙，不能仅凭海外 Agent 心跳恢复，需由国内探针探测恢复或换 IP 后解除
-    status = 0;
-    remark = node.remark;
-  } else if (node.remark && node.remark.includes('零流量')) {
-    // 被零流量巡检标记为疑似被墙的节点，不能仅凭 Agent 上报恢复
-    // 需要有实际用户流量才能解除（由 checkSuddenZeroTraffic 的清理逻辑处理）
-    // 但如果本次上报带有流量记录，说明有用户在用，可以恢复
-    const hasTraffic = trafficRecords && trafficRecords.length > 0 && trafficRecords.some(r => r.value > 0);
-    if (hasTraffic) {
-      status = 1;
-      remark = '';
-    } else {
-      status = 0;
-      remark = node.remark; // 保持原有的被墙标记
-    }
   } else {
     status = 1;
     remark = '';
@@ -1213,25 +1197,27 @@ function checkZeroTrafficNodes() {
     logger.info({ nodeId: node.id, nodeName: node.name }, '节点24小时零流量，疑似被墙');
     bufferSystemAuditLog('node_zero_traffic', `${node.name}: 24小时零流量，疑似被墙`);
 
-    if (node.aws_instance_id) {
-      // 绑定了 AWS，自动换 IP
+    const peers = getPeerNodes(node, nodes);
+    const awsNode = node.aws_instance_id ? node : peers.find(pn => pn.aws_instance_id);
+    if (awsNode) {
+      // 绑定了 AWS，自动换 IP（不在面板侧改节点状态或写标记）
       notify.ops(`🧱 <b>疑似被墙（24h零流量）</b>\n节点: ${node.name}\n动作: 自动换 IP`);
       (async () => {
         try {
           const aws = require('./aws');
-          const swap = await aws.swapNodeIp(node, node.aws_instance_id, node.aws_type, node.aws_region, node.aws_account_id);
+          const swap = await aws.swapNodeIp(awsNode, awsNode.aws_instance_id, awsNode.aws_type, awsNode.aws_region, awsNode.aws_account_id);
           if (swap.success) {
-            bufferSystemAuditLog('auto_swap_ip_ok', `${node.name} 零流量换IP: ${swap.oldIp || '?'} → ${swap.newIp}`);
-            notify.ops(`✅ <b>零流量自动换 IP 成功</b>\n节点: ${node.name}\nIP: ${swap.oldIp || '?'} → ${swap.newIp}`);
-          } else {
-            notify.ops(`❌ <b>零流量换 IP 失败</b>\n节点: ${node.name}\n原因: ${swap.error}`);
+            bufferSystemAuditLog('auto_swap_ip_ok', `${awsNode.name} 零流量换IP: ${swap.oldIp || '?'} → ${swap.newIp}`);
+            notify.ops(`✅ <b>零流量自动换 IP 成功</b>\n节点: ${awsNode.name}\nIP: ${swap.oldIp || '?'} → ${swap.newIp}`);
+          } else if (!swap.skipped) {
+            notify.ops(`❌ <b>零流量换 IP 失败</b>\n节点: ${awsNode.name}\n原因: ${swap.error}`);
           }
         } catch (e) {
-          notify.ops(`❌ <b>零流量换 IP 异常</b>\n节点: ${node.name}\n原因: ${e.message}`);
+          notify.ops(`❌ <b>零流量换 IP 异常</b>\n节点: ${awsNode.name}\n原因: ${e.message}`);
         }
       })();
     } else {
-      notify.ops(`🧱 <b>疑似被墙（24h零流量）</b>\n节点: ${node.name}\n未绑定 AWS，需手动处理`);
+      notify.ops(`🧱 <b>疑似被墙（24h零流量）</b>\n节点: ${node.name}\n动作: 未绑定 AWS，请手动处理（面板端未做任何改动）`);
     }
   }
 }
@@ -1322,16 +1308,14 @@ function checkSuddenZeroTraffic() {
         const names = group.map(n => n.name).join(', ');
         const prevMb = (activeTotal / 1048576).toFixed(1);
 
-        for (const n of group) {
-          db.updateNode(n.id, { is_active: 0, remark: '🧱 疑似被墙 (零流量)', last_check: toSqlUtc() });
-        }
-
-        bufferSystemAuditLog('node_sudden_zero', `${names}: ${SUDDEN_ZERO_SILENCE_HOURS}h 零流量（此前 ${prevMb}MB），疑似被墙`);
-        notify.ops(`🧱 <b>疑似被墙（突然零流量）</b>\n节点: ${names}\n主机: ${host}\n静默: ${SUDDEN_ZERO_SILENCE_HOURS} 小时\n此前流量: ${prevMb} MB`);
-        logger.info({ host, names, silenceHours: SUDDEN_ZERO_SILENCE_HOURS, prevMb }, '[巡检] 活跃节点突然零流量，疑似被墙');
-
-        // 绑了 AWS 的自动换 IP
         const awsNode = group.find(n => n.aws_instance_id);
+        bufferSystemAuditLog('node_sudden_zero', `${names}: ${SUDDEN_ZERO_SILENCE_HOURS}h 零流量（此前 ${prevMb}MB），疑似被墙${awsNode ? '' : '（未绑定AWS）'}`);
+        notify.ops(
+          `🧱 <b>疑似被墙（突然零流量）</b>\n节点: ${names}\n主机: ${host}\n静默: ${SUDDEN_ZERO_SILENCE_HOURS} 小时\n此前流量: ${prevMb} MB\n动作: ${awsNode ? '自动换 IP' : '未绑定 AWS，请手动处理（面板端未做任何改动）'}`
+        );
+        logger.info({ host, names, silenceHours: SUDDEN_ZERO_SILENCE_HOURS, prevMb, hasAws: !!awsNode }, '[巡检] 活跃节点突然零流量，疑似被墙');
+
+        // 仅绑了 AWS 的自动换 IP；未绑定节点不做任何面板修改与标记
         if (awsNode) {
           (async () => {
             try {
@@ -1341,7 +1325,7 @@ function checkSuddenZeroTraffic() {
                 bufferSystemAuditLog('auto_swap_ip_ok', `${awsNode.name} 零流量换IP: ${swap.oldIp || '?'} → ${swap.newIp}`);
                 notify.ops(`✅ <b>零流量自动换 IP 成功</b>\n节点: ${awsNode.name}\nIP: ${swap.oldIp || '?'} → ${swap.newIp}`);
                 _suddenZeroNotified.delete(host);
-              } else {
+              } else if (!swap.skipped) {
                 notify.ops(`❌ <b>零流量换 IP 失败</b>\n节点: ${awsNode.name}\n原因: ${swap.error}`);
               }
             } catch (e) {
@@ -1368,17 +1352,20 @@ function checkSuddenZeroTraffic() {
 // 节点被删除时清理相关内存状态，防止条目残留
 const _cnProbeFailCount = new Map();
 const CN_PROBE_FAIL_THRESHOLD = 3;
+const CN_PROBE_NOTIFY_COOLDOWN_MS = 6 * 3600 * 1000; // 未绑定 AWS 时同节点 6 小时内不重复刷屏通知
+const _cnProbeNotifiedAt = new Map(); // nodeId -> timestamp
 
-// 处理来自国内探针（如华为云函数）的连通性上报，结合 Agent 在线状态交叉判定单向被墙
+// 处理来自国内探针（如华为云函数）的连通性上报：仅做通知，若绑定 AWS 则自动换 IP，面板端不修改/不标记节点状态
 async function handleCnProbeReport(probeRegion = 'cn', results = []) {
   if (!Array.isArray(results) || results.length === 0) {
-    return { processed: 0, triggeredSwapIds: [] };
+    return { processed: 0, triggeredSwapIds: [], notifiedIds: [] };
   }
   const agentWs = require('./agent-ws');
   const allNodes = db.getAllNodes(false);
   const nodeById = new Map(allNodes.map(n => [n.id, n]));
   let processed = 0;
   const triggeredSwapIds = [];
+  const notifiedIds = [];
 
   for (const item of results) {
     const nodeId = parseInt(item?.id, 10);
@@ -1388,12 +1375,9 @@ async function handleCnProbeReport(probeRegion = 'cn', results = []) {
     processed++;
 
     if (item.reachable === true) {
-      _cnProbeFailCount.set(nodeId, 0);
-      if (node.remark && node.remark.includes('单向被墙')) {
-        const peers = getPeerNodes(node, allNodes);
-        db.updateNode(nodeId, { is_active: 1, remark: '' });
-        mirrorPeerState(peers, 1, '');
-      }
+      _cnProbeFailCount.delete(nodeId);
+    _cnProbeNotifiedAt.delete(nodeId);
+      _cnProbeNotifiedAt.delete(nodeId);
       continue;
     }
 
@@ -1407,22 +1391,30 @@ async function handleCnProbeReport(probeRegion = 'cn', results = []) {
     const failCount = (_cnProbeFailCount.get(nodeId) || 0) + 1;
     _cnProbeFailCount.set(nodeId, failCount);
 
-    if (failCount === CN_PROBE_FAIL_THRESHOLD) {
-      const remark = `🧱 疑似单向被墙 (探针:${probeRegion})`;
-      db.updateNode(nodeId, { is_active: 0, remark });
-      mirrorPeerState(peers, 0, remark);
-      bufferSystemAuditLog('node_blocked_cn_probe', `${node.name}: 国内探针(${probeRegion})连续${CN_PROBE_FAIL_THRESHOLD}次不可达且Agent在线`);
+    if (failCount >= CN_PROBE_FAIL_THRESHOLD) {
+      _cnProbeFailCount.set(nodeId, 0);
+      const lastNotified = _cnProbeNotifiedAt.get(nodeId) || 0;
+      if (Date.now() - lastNotified < CN_PROBE_NOTIFY_COOLDOWN_MS) {
+        continue;
+      }
+      _cnProbeNotifiedAt.set(nodeId, Date.now());
+      notifiedIds.push(nodeId);
 
       const awsNode = node.aws_instance_id ? node : peers.find(p => p.aws_instance_id);
+      bufferSystemAuditLog(
+        'node_blocked_cn_probe',
+        `${node.name}: 国内探针(${probeRegion})连续${CN_PROBE_FAIL_THRESHOLD}次不可达且Agent在线${awsNode ? '' : '（未绑定AWS）'}`
+      );
+
       if (awsNode) {
         triggeredSwapIds.push(nodeId);
-        _cnProbeFailCount.set(nodeId, 0);
         notify.ops(`🧱 <b>国内探针检测到单向被墙</b>\n节点: ${node.name}\n探针区域: ${probeRegion}\n动作: 自动换 IP`);
         (async () => {
           try {
             const aws = require('./aws');
             const swap = await aws.swapNodeIp(awsNode, awsNode.aws_instance_id, awsNode.aws_type, awsNode.aws_region, awsNode.aws_account_id);
             if (swap.success) {
+              _cnProbeNotifiedAt.delete(nodeId);
               bufferSystemAuditLog('auto_swap_ip_ok', `${awsNode.name} 单向被墙换IP成功: ${swap.oldIp || '?'} → ${swap.newIp}`);
               notify.ops(`✅ <b>单向被墙自动换 IP 成功</b>\n节点: ${awsNode.name}\nIP: ${swap.oldIp || '?'} → ${swap.newIp}`);
             } else if (!swap.skipped) {
@@ -1435,12 +1427,12 @@ async function handleCnProbeReport(probeRegion = 'cn', results = []) {
           }
         })();
       } else {
-        notify.nodeBlocked(node.name, `国内探针(${probeRegion})不可达，未绑定AWS需手动处理`);
+        notify.ops(`🧱 <b>国内探针检测到疑似被墙</b>\n节点: ${node.name}\n探针区域: ${probeRegion}\n动作: 未绑定 AWS，请手动处理（面板端未做任何改动）`);
       }
     }
   }
 
-  return { processed, triggeredSwapIds };
+  return { processed, triggeredSwapIds, notifiedIds };
 }
 
 function cleanupNodeState(nodeId) {
@@ -1481,6 +1473,8 @@ module.exports = {
   startSuddenZeroTrafficWatch,
   cleanupNodeState,
   handleCnProbeReport,
+  checkZeroTrafficNodes,
+  checkSuddenZeroTraffic,
   invalidateAutomationSettingsCache,
   _test: {
     updateOnlineCache,
