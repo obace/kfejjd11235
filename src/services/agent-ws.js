@@ -133,6 +133,31 @@ function handleNormalAuth(ws, msg) {
   }
 }
 
+function checkDisconnectOffline(nodeId) {
+  if (agents.has(nodeId)) return false;
+  try {
+    const node = db.getNodeById(nodeId);
+    if (!node || !node.is_active) return false;
+    const peerNodes = healthService.getPeerNodes(node) || [];
+    // 同机双/多协议共享 Agent：伙伴节点仍在线说明仅是同机切换了 config nodeId，并非真离线
+    if (peerNodes.some(p => agents.has(p.id))) return false;
+    db.updateNode(nodeId, {
+      is_active: 0,
+      remark: '🔴 断开',
+      last_check: toSqlUtc(),
+    });
+    if (peerNodes.length > 0) {
+      healthService.mirrorPeerState(peerNodes, 0, '🔴 断开', nowUtcIso());
+    }
+    db.addAuditLog(null, 'agent_offline', `节点 Agent 断开: ${node.name}`, 'system');
+    notify.nodeDown(`${node.name} (Agent 断开)`);
+    return true;
+  } catch (err) {
+    logger.debug({ err, nodeId }, '处理 Agent 断线后节点状态回写失败，已忽略');
+    return false;
+  }
+}
+
 /**
  * 初始化 WebSocket 服务，挂载到 HTTP server
  */
@@ -180,29 +205,7 @@ function init(server) {
         agents.delete(nodeId);
         cleanupPendingCommands(nodeId);
         logger.info({ nodeId }, 'Agent-WS 节点断开连接');
-        setTimeout(() => {
-          if (!agents.has(nodeId)) {
-            try {
-              const node = db.getNodeById(nodeId);
-              if (node && node.is_active) {
-                db.updateNode(nodeId, {
-                  is_active: 0,
-                  remark: '🔴 断开',
-                  last_check: toSqlUtc(),
-                });
-                // 同机伙伴节点（SS/IPv6、Hy2）也标记离线
-                const peerNodes = healthService.getPeerNodes(node);
-                if (peerNodes.length > 0) {
-                  healthService.mirrorPeerState(peerNodes, 0, '🔴 断开', nowUtcIso());
-                }
-                db.addAuditLog(null, 'agent_offline', `节点 Agent 断开: ${node.name}`, 'system');
-                notify.nodeDown(`${node.name} (Agent 断开)`);
-              }
-            } catch (err) {
-              logger.debug({ err, nodeId }, '处理 Agent 断线后节点状态回写失败，已忽略');
-            }
-          }
-        }, 30000);
+        setTimeout(() => checkDisconnectOffline(nodeId), 30000).unref();
       }
     });
 
@@ -607,6 +610,7 @@ module.exports = {
   _test: {
     handleReport,
     handleNormalAuth,
+    checkDisconnectOffline,
     agents,
   },
 };

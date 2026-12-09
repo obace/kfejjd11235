@@ -110,23 +110,32 @@ router.post('/nodes/deploy-smart', (req, res) => {
 
   const sshInfo = buildDeploySshInfo(req.body, req.user.id);
 
-  // 异步部署（fire-and-forget）：立即返回页面，部署在后台执行，
-  // 结果通过 TG 通知和审计日志反馈，用户可在管理页面查看节点状态。
+  // 同机多协议按顺序依次异步执行，避免并发 SSH 抢 apt-get 锁及重复安装/覆盖 Agent
+  const tasks = [];
   if (hy2) {
     db.addAuditLog(req.user.id, 'node_deploy_hy2_start', `开始Hy2部署: ${host}`, req.clientIp || req.ip);
-    deployService.deployHy2Node(sshInfo, db).catch(err => logger.error('[Hy2部署异常]', err));
+    tasks.push({ label: '[Hy2部署异常]', run: () => deployService.deployHy2Node(sshInfo, db) });
   }
-
   if (vless && ss) {
     db.addAuditLog(req.user.id, 'node_deploy_dual_start', `开始双协议部署: ${host}`, req.clientIp || req.ip);
-    deployService.deployDualNode(sshInfo, db).catch(err => logger.error('[双协议部署异常]', err));
+    tasks.push({ label: '[双协议部署异常]', run: () => deployService.deployDualNode(sshInfo, db) });
   } else if (vless) {
     db.addAuditLog(req.user.id, 'node_deploy_start', `开始VLESS部署: ${host}`, req.clientIp || req.ip);
-    deployService.deployNode(sshInfo, db).catch(err => logger.error('[部署异常]', err));
+    tasks.push({ label: '[部署异常]', run: () => deployService.deployNode(sshInfo, db) });
   } else if (ss) {
     db.addAuditLog(req.user.id, 'node_deploy_ss_start', `开始SS部署: ${host}`, req.clientIp || req.ip);
-    deployService.deploySsNode(sshInfo, db).catch(err => logger.error('[SS部署异常]', err));
+    tasks.push({ label: '[SS部署异常]', run: () => deployService.deploySsNode(sshInfo, db) });
   }
+
+  (async () => {
+    for (const task of tasks) {
+      try {
+        await task.run();
+      } catch (err) {
+        logger.error(task.label, err);
+      }
+    }
+  })();
 
   res.redirect('/admin?msg=deploying#nodes');
 });
