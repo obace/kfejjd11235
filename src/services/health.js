@@ -12,6 +12,9 @@ const _nodeFailCount = new Map();
 const _xrayRestartCount = new Map();
 // 资源告警去重缓存：`${nodeId}_${type}` → 上次告警时间戳
 const _resourceAlertCache = new Map();
+const _resourceConsecutiveCount = new Map();
+const RESOURCE_LOAD_FAIL_THRESHOLD = 3;
+const RESOURCE_LOAD_MIN_CPU_PERCENT = 60;
 // 用户并发多节点观察（仅记录，不自动封禁）
 function parseEnvNonNegInt(raw, fallback) {
   if (raw === undefined || raw === '') return fallback;
@@ -104,9 +107,14 @@ function getResourceAlertSettings() {
   const rawMem = db.getSetting('resource_alert_mem');
   const rawLoad = db.getSetting('resource_alert_load');
   const rawCooldown = db.getSetting('resource_alert_cooldown');
-  const diskThreshold = parseFloat(rawDisk ?? '') || 90;
-  const memThreshold = parseFloat(rawMem ?? '') || 90;
-  const loadThreshold = parseFloat(rawLoad ?? '') || 2;
+  const parseThreshold = (raw, fallback) => {
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    const n = parseFloat(raw);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+  const diskThreshold = parseThreshold(rawDisk, 90);
+  const memThreshold = parseThreshold(rawMem, 90);
+  const loadThreshold = parseThreshold(rawLoad, 2);
   const parsedCooldown = parseInt(rawCooldown, 10);
   const cooldownMin = Number.isFinite(parsedCooldown) && parsedCooldown >= 1 ? parsedCooldown : 60;
   const value = {
@@ -766,29 +774,50 @@ function checkNodeTrafficCap(nodeId) {
   }
 }
 
-// 资源阈值告警检查
+// 资源阈值告警检查（0 表示关闭该项；负载看 5 分钟均载 + CPU 交叉校验 + 连续防抖，过滤瞬时毛刺）
 function checkResourceThresholds(nodeId, nodeName, reportData) {
   if (!reportData) return;
   const now = Date.now();
-  const { diskUsage, memUsage, loadAvg } = reportData;
+  const { diskUsage, memUsage, loadAvg, cpuUsage } = reportData;
 
   // 统一提取数值：Agent 上报的 diskUsage/memUsage 可能是对象 { usagePercent } 或数字
   const diskVal = typeof diskUsage === 'object' ? diskUsage?.usagePercent : diskUsage;
   const memVal = typeof memUsage === 'object' ? memUsage?.usagePercent : memUsage;
-  const loadVal = Array.isArray(loadAvg) ? loadAvg[0] : loadAvg;
+  // 负载优先采用 5 分钟平均负载（loadAvg[1]），避免 1 分钟瞬时 I/O 脉冲误报
+  const loadVal = Array.isArray(loadAvg)
+    ? (typeof loadAvg[1] === 'number' ? loadAvg[1] : loadAvg[0])
+    : loadAvg;
+  const cpuVal = typeof cpuUsage === 'object' ? cpuUsage?.usagePercent : cpuUsage;
 
-  // 从 DB 读取可配置阈值（用 ?? 而非 || 以允许设置为 0）
   const { diskThreshold, memThreshold, loadThreshold, cooldownMs } = getResourceAlertSettings();
 
   const checks = [];
-  if (typeof diskVal === 'number' && diskVal > diskThreshold) {
-    checks.push({ type: 'disk', label: '磁盘', value: diskVal, unit: '%' });
+  if (diskThreshold > 0 && typeof diskVal === 'number' && Number.isFinite(diskVal) && diskVal > diskThreshold) {
+    checks.push({ type: 'disk', label: '磁盘使用率', value: `${diskVal}%` });
   }
-  if (typeof memVal === 'number' && memVal > memThreshold) {
-    checks.push({ type: 'mem', label: '内存', value: memVal, unit: '%' });
+  if (memThreshold > 0 && typeof memVal === 'number' && Number.isFinite(memVal) && memVal > memThreshold) {
+    checks.push({ type: 'mem', label: '内存使用率', value: `${memVal}%` });
   }
-  if (typeof loadVal === 'number' && loadVal > loadThreshold) {
-    checks.push({ type: 'load', label: '负载', value: loadVal.toFixed(2), unit: '' });
+
+  const loadStreakKey = `${nodeId}_load`;
+  const hasCpuMetric = typeof cpuVal === 'number' && Number.isFinite(cpuVal);
+  const isLoadHigh = loadThreshold > 0
+    && typeof loadVal === 'number'
+    && Number.isFinite(loadVal)
+    && loadVal > loadThreshold
+    && (!hasCpuMetric || cpuVal >= RESOURCE_LOAD_MIN_CPU_PERCENT);
+
+  if (isLoadHigh) {
+    const streak = (_resourceConsecutiveCount.get(loadStreakKey) || 0) + 1;
+    _resourceConsecutiveCount.set(loadStreakKey, streak);
+    if (streak >= RESOURCE_LOAD_FAIL_THRESHOLD) {
+      const displayVal = hasCpuMetric
+        ? `${loadVal.toFixed(2)} (CPU ${cpuVal.toFixed(1)}%)`
+        : loadVal.toFixed(2);
+      checks.push({ type: 'load', label: '5分钟负载', value: displayVal });
+    }
+  } else {
+    _resourceConsecutiveCount.delete(loadStreakKey);
   }
 
   for (const c of checks) {
@@ -796,8 +825,8 @@ function checkResourceThresholds(nodeId, nodeName, reportData) {
     const lastAlert = _resourceAlertCache.get(cacheKey) || 0;
     if (now - lastAlert < cooldownMs) continue;
     _resourceAlertCache.set(cacheKey, now);
-    bufferSystemAuditLog(`resource_${c.type}_high`, `${nodeName}: ${c.label}使用率 ${c.value}${c.unit}`);
-    notify.ops(`⚠️ <b>资源告警</b>\n节点: ${nodeName}\n${c.label}: ${c.value}${c.unit}`);
+    bufferSystemAuditLog(`resource_${c.type}_high`, `${nodeName}: ${c.label} ${c.value}`);
+    notify.ops(`⚠️ <b>资源告警</b>\n节点: ${nodeName}\n${c.label}: ${c.value}`);
   }
 }
 
@@ -999,7 +1028,7 @@ function updateOnlineCache(nodeId, trafficRecords, routeCtx = null) {
  */
 function updateFromAgentReport(nodeId, reportData) {
   const reportStartedAt = Date.now();
-  const { xrayAlive, hysteriaAlive, cnReachable, ipv6Reachable, loadAvg, memUsage, diskUsage, trafficRecords } = reportData;
+  const { xrayAlive, hysteriaAlive, cnReachable, ipv6Reachable, loadAvg, memUsage, diskUsage, cpuUsage, trafficRecords } = reportData;
   const now = nowUtcIso();
   const nodeSnapshot = getNodeSnapshot();
   const node = nodeSnapshot.byId.get(nodeId) || db.getNodeById(nodeId);
@@ -1160,7 +1189,7 @@ function updateFromAgentReport(nodeId, reportData) {
 
   // 资源阈值告警
   const resourceCheckStartedAt = Date.now();
-  checkResourceThresholds(nodeId, node.name, { diskUsage, memUsage, loadAvg });
+  checkResourceThresholds(nodeId, node.name, { diskUsage, memUsage, loadAvg, cpuUsage });
   logSlowHealthStep('checkResourceThresholds', resourceCheckStartedAt, { nodeId });
   logSlowHealthStep('updateFromAgentReport', reportStartedAt, { nodeId, records: trafficRecords?.length || 0, status });
 }
@@ -1446,6 +1475,7 @@ function cleanupNodeState(nodeId) {
     for (const k of _resourceAlertCache.keys()) {
       if (typeof k === 'string' && k.startsWith(`${nodeId}_`)) {
         _resourceAlertCache.delete(k);
+        _resourceConsecutiveCount.delete(k);
       }
     }
     // 清理在线缓存中该节点条目并重算总人数
@@ -1473,6 +1503,7 @@ module.exports = {
   startSuddenZeroTrafficWatch,
   cleanupNodeState,
   handleCnProbeReport,
+  checkResourceThresholds,
   checkZeroTrafficNodes,
   checkSuddenZeroTraffic,
   invalidateAutomationSettingsCache,

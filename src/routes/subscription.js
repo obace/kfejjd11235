@@ -8,6 +8,7 @@ const { notify } = require('../services/notify');
 const { getClientIp } = require('../utils/clientIp');
 const { verifySignature } = require('../utils/subSignature');
 const { createSubGuard } = require('../services/subGuard');
+const { shouldIgnoreUaForAutoReset, normalizeUaFamily } = require('../services/repos/subAccessRepo');
 const logger = require('../services/logger');
 const { emitSyncAll } = require('../services/configEvents');
 const {
@@ -74,6 +75,7 @@ function getAutoResetUa24hLimit() {
 function enforceUaAutoReset(user, ua, clientIP) {
   const limit = getAutoResetUa24hLimit();
   if (!user?.id || limit <= 0) return null;
+  if (shouldIgnoreUaForAutoReset(ua)) return null;
 
   const uaCount = db.countDistinctSubAccessUas(user.id, 24);
   if (uaCount <= limit) return null;
@@ -206,6 +208,17 @@ function handleSubscription(cfg) {
       const user = db.getUserBySubToken(token);
       if (user && Boolean(user.is_frozen) === Boolean(cached.isFrozen)) {
         db.logSubAccess(user.id, clientIP, ua);
+        const autoReset = enforceUaAutoReset(user, ua, clientIP);
+        if (autoReset) {
+          logSubAccessEventSafe({
+            ...eventBase,
+            userId: user.id,
+            result: 'deny',
+            reason: autoReset.reason,
+            httpStatus: autoReset.status,
+          });
+          return res.status(autoReset.status).type('text').send(autoReset.message);
+        }
         logSubAccessEventSafe({ ...eventBase, userId: user.id, result: 'allow', reason: allowReason === 'ok' ? 'ok_cache' : `${allowReason}_cache`, httpStatus: 200 });
         res.set(cached.headers);
         return res.send(cached.body);
@@ -429,4 +442,6 @@ module.exports._test = {
   toInt,
   getAutoResetUa24hLimit,
   enforceUaAutoReset,
+  shouldIgnoreUaForAutoReset,
+  normalizeUaFamily,
 };

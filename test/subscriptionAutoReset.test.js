@@ -109,3 +109,31 @@ test('subscription auto-reset stays disabled when limit is 0', async () => {
     assert.equal(result, null);
   });
 });
+
+
+test('subscription auto-reset ignores browser and link-preview crawler visits', async () => {
+  const mockDb = {
+    getSetting(key) {
+      if (key === 'guard_auto_reset_ua_24h_limit') return '2';
+      return null;
+    },
+    countDistinctSubAccessUas() {
+      throw new Error('should not trigger reset for browser/bot visits');
+    },
+  };
+
+  await withMockedSubscriptionRoute(mockDb, async (route) => {
+    const rBrowser = route._test.enforceUaAutoReset(
+      { id: 11, username: 'alice', sub_token: 'old-token-123456' },
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+      '1.2.3.4'
+    );
+    const rBot = route._test.enforceUaAutoReset(
+      { id: 11, username: 'alice', sub_token: 'old-token-123456' },
+      'TelegramBot (like TwitterBot)',
+      '1.2.3.4'
+    );
+    assert.equal(rBrowser, null);
+    assert.equal(rBot, null);
+  });
+});

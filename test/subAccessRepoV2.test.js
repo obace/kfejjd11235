@@ -285,3 +285,49 @@ test('subAccessRepo splits valid vs invalid_token overview, supports search, and
   assert.equal(searchById.total, 1);
   assert.equal(searchById.data[0].user_id, 1);
 });
+
+
+test('countDistinctSubAccessUas counts only allowed proxy clients, ignores browsers/bots, and merges minor versions', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'vless-ua-family-'));
+  const db = new Database(path.join(dir, 'panel.db'));
+  t.after(async () => {
+    try { db.close(); } catch (_) {}
+    await fsp.rm(dir, { recursive: true, force: true });
+  });
+
+  db.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL);
+    CREATE TABLE sub_access_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ip TEXT NOT NULL, ua TEXT, created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE sub_access_event (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, token_prefix TEXT DEFAULT '', route TEXT DEFAULT 'sub',
+      result TEXT NOT NULL DEFAULT 'allow', reason TEXT DEFAULT 'ok', ip TEXT DEFAULT '', ua TEXT DEFAULT '',
+      client_type TEXT DEFAULT '', http_status INTEGER DEFAULT 200, created_at TEXT DEFAULT (datetime('now'))
+    );
+  `);
+  db.prepare(`INSERT INTO users (id, username) VALUES (1, 'alice')`).run();
+  subAccessRepo.init({ getDb: () => db });
+
+  const ins = db.prepare(`
+    INSERT INTO sub_access_event (user_id, result, http_status, ua, created_at) VALUES (1, ?, ?, ?, datetime('now'))
+  `);
+  // 1. Allowed proxy clients across version upgrades -> should collapse into 3 distinct families
+  ins.run('allow', 200, 'clash.meta/v1.19.29');
+  ins.run('allow', 200, 'clash.meta/v1.19.32');
+  ins.run('allow', 200, 'clash-meta');
+  ins.run('allow', 200, 'FlClash/v0.8.93 clash-verge Platform/android');
+  ins.run('allow', 200, 'FlClash/v0.9.3 clash-verge Platform/android');
+  ins.run('allow', 200, 'FlClash/v0.9.2 clash-verge Platform/windows');
+
+  // 2. Allowed browser & link preview crawlers -> MUST be ignored
+  ins.run('allow', 200, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36');
+  ins.run('allow', 200, 'Mozilla/5.0 (Linux; Android 16) MicroMessenger/8.0.56 WeChat');
+  ins.run('allow', 200, 'TelegramBot (like TwitterBot)');
+
+  // 3. Denied/rate-limited requests -> MUST NOT be counted even if proxy UA
+  ins.run('deny', 403, 'Shadowrocket/3488 CFNetwork/3826.600.41.2.1 Darwin/24.6.0');
+  ins.run('deny', 429, 'Loon/1015 CFNetwork/3826.600.41.2.1 Darwin/24.6.0');
+
+  assert.equal(subAccessRepo.countDistinctSubAccessUas(1, 24), 3);
+});

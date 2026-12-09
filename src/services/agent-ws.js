@@ -389,7 +389,7 @@ function handleReport(ws, msg) {
     agent.reconnectMetrics = { ...getOrCreateMetrics(nodeId) };
   }
 
-  healthService.updateFromAgentReport(nodeId, { xrayAlive: xrayAliveEff, hysteriaAlive, cnReachable, ipv6Reachable, loadAvg, memUsage, diskUsage, trafficRecords });
+  healthService.updateFromAgentReport(nodeId, { xrayAlive: xrayAliveEff, hysteriaAlive, cnReachable, ipv6Reachable, loadAvg, memUsage, diskUsage, cpuUsage, trafficRecords });
 
   // 公网 IP 自动修正：agent 上报的公网 IPv4 与库中 host 不一致时自动更新（仅 IPv4 节点）
   maybeAutoCorrectIp(nodeId, publicIp);

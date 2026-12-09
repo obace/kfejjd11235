@@ -26,21 +26,66 @@ function logSubAccess(userId, ip, ua) {
   _getDb().prepare("INSERT INTO sub_access_log (user_id, ip, ua, created_at) VALUES (?, ?, ?, datetime('now'))").run(userId, ip, ua || '');
 }
 
+const PROXY_CLIENT_HINT_RE = /(clash|mihomo|stash|sing-box|singbox|sfa|sfi|v2ray|shadowrocket|quantumult|loon|surge|nekobox|nekoray|surfboard|egern|exclave|flclash|karing|hiddify|passwall|throne|kitsunebi|v2box|streisand|npv|subconverter|3x-ui|fpcy-proxy|doulor)/i;
+const BOT_OR_WEBVIEW_UA_RE = /(telegrambot|twitterbot|facebookexternalhit|slackbot|discordbot|whatsapp|skypeuripreview|linkedinbot|googlebot|bingbot|baiduspider|yandexbot|applebot|headlesschrome|phantomjs|micromessenger|mqqbrowser|\bqq\/|ucbrowser|quark|baiduboxapp)/i;
+const BROWSER_UA_RE = /(^mozilla\/|\bchrome\/|\bsafari\/|\bfirefox\/|\bedg\/|\bopr\/|\bapplewebkit\/)/i;
+
+function shouldIgnoreUaForAutoReset(ua) {
+  const raw = String(ua || '').trim();
+  if (!raw) return true;
+  if (PROXY_CLIENT_HINT_RE.test(raw)) return false;
+  if (BOT_OR_WEBVIEW_UA_RE.test(raw)) return true;
+  if (BROWSER_UA_RE.test(raw)) return true;
+  return false;
+}
+
+function normalizeUaFamily(ua) {
+  let s = String(ua || '').trim().toLowerCase();
+  if (!s) return '';
+  s = s.replace(/clash[._\s-]+meta/g, 'clash-meta');
+  // 去掉版本号/构建号（如 /v1.19.29、/7.25.6、/3488、/2.11.33.bettbox、ios 27.0），保留设备与平台后缀
+  s = s.replace(/\/v?\d+(?:\.\d+)*(?:[.-][0-9a-z._-]+)?/g, '');
+  s = s.replace(/\bios\s+\d+(?:\.\d+)*/g, 'ios');
+  s = s.replace(/\([^)]*\)/g, (m) => m.replace(/\bv?\d+(?:\.\d+)*(?:[.-][0-9a-z._-]+)?/g, '').replace(/[;\s]+/g, ' ').trim());
+  s = s.replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+  return s;
+}
+
 function countDistinctSubAccessUas(userId, hours = 24) {
-  // 优先从 sub_access_event 统计（包含被拒绝的请求），回退到 sub_access_log
-  const tbl = (() => { try { _getDb().prepare('SELECT 1 FROM sub_access_event LIMIT 0').run(); return 'sub_access_event'; } catch (_) { return 'sub_access_log'; } })();
-  const row = _getDb().prepare(`
-    SELECT COUNT(*) as ua_count
-    FROM (
-      SELECT LOWER(TRIM(ua)) as ua_key
-      FROM ${tbl}
-      WHERE user_id = ?
-        AND created_at > datetime('now', '-' || ? || ' hours')
-        AND TRIM(COALESCE(ua, '')) <> ''
-      GROUP BY ua_key
-    )
-  `).get(userId, hours);
-  return Number(row?.ua_count || 0);
+  const d = _getDb();
+  let hasEventTable = true;
+  try {
+    d.prepare('SELECT 1 FROM sub_access_event LIMIT 0').run();
+  } catch (_) {
+    hasEventTable = false;
+  }
+
+  // 仅统计成功下发订阅(result='allow', http_status=200)的请求，避免被拦截/失败请求计入额度
+  const rows = hasEventTable
+    ? d.prepare(`
+        SELECT DISTINCT TRIM(ua) AS ua
+        FROM sub_access_event
+        WHERE user_id = ?
+          AND result = 'allow'
+          AND http_status = 200
+          AND created_at > datetime('now', '-' || ? || ' hours')
+          AND TRIM(COALESCE(ua, '')) <> ''
+      `).all(userId, hours)
+    : d.prepare(`
+        SELECT DISTINCT TRIM(ua) AS ua
+        FROM sub_access_log
+        WHERE user_id = ?
+          AND created_at > datetime('now', '-' || ? || ' hours')
+          AND TRIM(COALESCE(ua, '')) <> ''
+      `).all(userId, hours);
+
+  const families = new Set();
+  for (const r of rows) {
+    if (shouldIgnoreUaForAutoReset(r.ua)) continue;
+    const key = normalizeUaFamily(r.ua);
+    if (key) families.add(key);
+  }
+  return families.size;
 }
 
 function clearSubAccessWindow(userId, hours = 24) {
@@ -467,6 +512,8 @@ module.exports = {
   init,
   logSubAccess,
   countDistinctSubAccessUas,
+  shouldIgnoreUaForAutoReset,
+  normalizeUaFamily,
   clearSubAccessWindow,
   logSubAccessEvent,
   getSubAccessIPs,
