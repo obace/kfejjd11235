@@ -24,8 +24,11 @@ const NODELOC_OIDC = {
 
 // 邮箱验证码存储: email -> { code, expiresAt, attempts }
 const emailCodes = new Map();
+// 独立发送冷却记录，防止验证码因输错 5 次被删除后绕过 60 秒冷却
+const emailSendCooldowns = new Map();
 const CODE_TTL = 10 * 60 * 1000; // 10 分钟
 const CODE_COOLDOWN = 60 * 1000;  // 60 秒发送间隔
+const GMAIL_ALIAS_ERR = 'Gmail 地址不支持包含点号(.)或加号(+)等别名字符，请使用无符号纯净前缀注册';
 
 // 全局每小时发送量限制，防止被滥用导致 SMTP 封号
 const GLOBAL_HOURLY_LIMIT = 200;
@@ -60,6 +63,14 @@ function cleanupExpiredCodes() {
   const now = Date.now();
   for (const [k, v] of emailCodes) {
     if (now > v.expiresAt) emailCodes.delete(k);
+  }
+  for (const [k, sentAt] of emailSendCooldowns) {
+    if (now - sentAt >= CODE_COOLDOWN) emailSendCooldowns.delete(k);
+  }
+  for (const [k, times] of recipientSendTimes) {
+    const valid = times.filter(t => now - t < 60 * 60 * 1000);
+    if (valid.length === 0) recipientSendTimes.delete(k);
+    else recipientSendTimes.set(k, valid);
   }
   // forgotCodes 在文件后面定义，setInterval 回调执行时已初始化
   try { for (const [k, v] of forgotCodes) { if (now > v.expiresAt) forgotCodes.delete(k); } } catch (_) {}
@@ -268,16 +279,19 @@ const sendCodeLimiter = rateLimit({
 
 // 邮箱注册入口页
 router.get('/email-register', (req, res) => {
+  const firstUserMode = db.getUserCount() === 0;
   const registrationOpen = db.getSetting('registration_open') !== 'false';
+  const maxUsersReached = !firstUserMode && isMaxUsersReached();
   const allowedDomains = db.getSetting('allowed_email_domains') || '';
   res.render('email-register', {
     error: req.query.error || '',
     message: req.query.message || '',
     email: req.query.email || '',
     inviteCode: req.query.inviteCode || '',
-    registrationClosed: !registrationOpen,
+    registrationClosed: !firstUserMode && !registrationOpen,
+    maxUsersReached,
     allowedDomains,
-    firstUserMode: db.getUserCount() === 0,
+    firstUserMode,
     inviteEnabled: isInviteRegistrationEnabled(),
   });
 });
@@ -299,7 +313,7 @@ router.post('/send-email-code', sendCodeLimiter, csrfProtection, async (req, res
   const email = String(req.body?.email || '').trim().toLowerCase();
   const inviteCode = normalizeInviteCode(req.body?.inviteCode || '');
   if (!isValidEmail(email)) return res.json({ ok: false, error: '邮箱格式不正确' });
-  if (isGmailDotAbuse(email)) return res.json({ ok: false, error: 'Gmail 地址不支持包含点号(.)或加号(+)等别名字符，请使用无符号纯净前缀注册' });
+  if (isGmailDotAbuse(email)) return res.json({ ok: false, error: GMAIL_ALIAS_ERR });
   if (isEmailRegistered(email)) return res.json({ ok: false, error: '该邮箱已注册' });
 
   // 首位用户免验证码：系统无用户时跳过邮件发送，直接标记通过
@@ -332,9 +346,11 @@ router.post('/send-email-code', sendCodeLimiter, csrfProtection, async (req, res
     }
   }
 
-  const existing = emailCodes.get(email);
-  if (existing && Date.now() - (existing.expiresAt - CODE_TTL) < CODE_COOLDOWN) {
-    return res.json({ ok: false, error: '操作过于频繁，请等待 60 秒倒计时结束后再试' });
+  const lastSentAt = emailSendCooldowns.get(email) || 0;
+  const elapsed = Date.now() - lastSentAt;
+  if (elapsed < CODE_COOLDOWN) {
+    const remainSec = Math.max(1, Math.ceil((CODE_COOLDOWN - elapsed) / 1000));
+    return res.json({ ok: false, error: `操作过于频繁，请等待 ${remainSec} 秒后再试`, retryAfterSec: remainSec });
   }
 
   if (!checkGlobalSendLimit()) {
@@ -346,6 +362,7 @@ router.post('/send-email-code', sendCodeLimiter, csrfProtection, async (req, res
 
   const code = String(crypto.randomInt(100000, 1000000));
   emailCodes.set(email, { code, expiresAt: Date.now() + CODE_TTL, attempts: 0 });
+  emailSendCooldowns.set(email, Date.now());
 
   try {
     await sendMail({
@@ -361,6 +378,7 @@ router.post('/send-email-code', sendCodeLimiter, csrfProtection, async (req, res
   } catch (err) {
     logger.warn({ err, email }, '发送验证码邮件失败');
     emailCodes.delete(email);
+    emailSendCooldowns.delete(email);
     res.json({ ok: false, error: getSendMailErrorMessage(err) });
   }
 });
@@ -441,24 +459,8 @@ router.post('/email-register', emailRegisterLimiter, csrfProtection, async (req,
     return fail('邮箱格式不正确');
   }
   if (isGmailDotAbuse(email)) {
-    return fail('请使用标准 Gmail 地址注册');
+    return fail(GMAIL_ALIAS_ERR);
   }
-
-  // 验证码校验
-  const stored = emailCodes.get(email);
-  if (!stored || Date.now() > stored.expiresAt) {
-    emailCodes.delete(email);
-    return fail('验证码已过期，请重新发送');
-  }
-  if (stored.attempts >= 5) {
-    emailCodes.delete(email);
-    return fail('验证码错误次数过多，请重新发送');
-  }
-  if (!safeTokenEqual(stored.code, code)) {
-    stored.attempts++;
-    return fail('验证码错误');
-  }
-
   if (password.length < 8) {
     return fail('密码至少 8 位');
   }
@@ -472,11 +474,10 @@ router.post('/email-register', emailRegisterLimiter, csrfProtection, async (req,
     return fail('该邮箱已注册');
   }
 
-  const username = db.resolveAvailableUsername(email);
-
-  // 首位用户跳过注册开关和邮箱域名限制
+  // 首位用户跳过注册开关、邀请码和邮箱域名限制
+  const isFirstUser = db.getUserCount() === 0;
   const inviteRegistrationEnabled = isInviteRegistrationEnabled();
-  if (db.getUserCount() !== 0) {
+  if (!isFirstUser) {
     const registrationOpen = db.getSetting('registration_open') !== 'false';
     if (!registrationOpen) {
       return fail('注册已关闭，暂不接受新用户');
@@ -501,14 +502,29 @@ router.post('/email-register', emailRegisterLimiter, csrfProtection, async (req,
     }
   }
 
-  emailCodes.delete(email);
+  // 所有前置条件合法后再核验邮箱验证码（避免并发或参数错误导致验证码过早浪费）
+  const stored = emailCodes.get(email);
+  if (!stored || Date.now() > stored.expiresAt) {
+    emailCodes.delete(email);
+    return fail('验证码已过期，请重新发送');
+  }
+  if (stored.attempts >= 5) {
+    emailCodes.delete(email);
+    return fail('验证码错误次数过多，请重新发送');
+  }
+  if (!safeTokenEqual(stored.code, code)) {
+    stored.attempts++;
+    return fail('验证码错误');
+  }
+
+  const username = db.resolveAvailableUsername(email);
 
   try {
     const passwordHash = hashPassword(password);
     if (!passwordHash) {
       return fail('密码处理失败');
     }
-    const newUser = db.getUserCount() === 0 || !inviteRegistrationEnabled
+    const newUser = isFirstUser || !inviteRegistrationEnabled
       ? db.createEmailUser({
           username,
           email,
@@ -525,6 +541,9 @@ router.post('/email-register', emailRegisterLimiter, csrfProtection, async (req,
           ip: getClientIp(req),
         });
 
+    emailCodes.delete(email);
+    emailSendCooldowns.delete(email);
+
     req.logIn(newUser, (err) => {
       emitSyncAll();
       if (err) {
@@ -534,6 +553,13 @@ router.post('/email-register', emailRegisterLimiter, csrfProtection, async (req,
       return res.redirect('/');
     });
   } catch (err) {
+    const msg = String(err?.message || '');
+    if (msg === 'invite required' || msg === 'invalid invite' || msg === 'invite already used') {
+      return fail('邀请码无效或已被使用，请更换有效邀请码');
+    }
+    if (/UNIQUE constraint failed/i.test(msg)) {
+      return fail('该邮箱或用户名已被占用');
+    }
     logger.error({ err, email }, '邮箱注册失败');
     return fail('注册失败，请稍后重试');
   }

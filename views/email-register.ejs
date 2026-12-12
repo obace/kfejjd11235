@@ -24,10 +24,10 @@
     .logo{background:linear-gradient(135deg,#f43f5e,#e11d48,#be123c);animation:glow 3s ease-in-out infinite;position:relative}
     .logo::after{content:'';position:absolute;inset:-4px;border-radius:18px;background:linear-gradient(135deg,rgba(244,63,94,0.4),transparent,rgba(168,85,247,0.3));z-index:-1;filter:blur(8px)}
     .input-wrap{position:relative}
-    .input-wrap svg{position:absolute;left:14px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:rgba(255,255,255,0.25);pointer-events:none;transition:color .2s}
+    .input-wrap svg{position:absolute;left:13px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:rgba(255,255,255,0.25);pointer-events:none;transition:color .2s}
     .input-wrap:focus-within svg{color:rgba(244,63,94,0.7)}
-    .inp{width:100%;background:rgba(255,255,255,0.04);color:#fff;padding:12px 16px 12px 42px;border-radius:12px;border:1px solid rgba(255,255,255,0.08);font-size:14px;outline:none;transition:all .3s}
-    .inp-plain{width:100%;background:rgba(255,255,255,0.04);color:#fff;padding:12px 16px;border-radius:12px;border:1px solid rgba(255,255,255,0.08);font-size:14px;outline:none;transition:all .3s}
+    .inp{width:100%;background:rgba(255,255,255,0.04);color:#fff;padding:10px 14px 10px 40px;border-radius:12px;border:1px solid rgba(255,255,255,0.08);font-size:14px;line-height:1.4;outline:none;transition:all .3s}
+    .inp-plain{width:100%;background:rgba(255,255,255,0.04);color:#fff;padding:10px 14px;border-radius:12px;border:1px solid rgba(255,255,255,0.08);font-size:14px;line-height:1.4;outline:none;transition:all .3s}
     .inp:focus,.inp-plain:focus{border-color:rgba(244,63,94,0.5);background:rgba(255,255,255,0.06);box-shadow:0 0 0 3px rgba(244,63,94,0.08)}
     .inp::placeholder,.inp-plain::placeholder{color:rgba(255,255,255,0.2)}
     .btn-primary{background:linear-gradient(135deg,#f43f5e,#e11d48);box-shadow:0 4px 24px rgba(244,63,94,0.35);transition:all .3s;position:relative;overflow:hidden}
@@ -35,24 +35,33 @@
     .btn-primary:hover::before{left:100%}
     .btn-primary:hover{box-shadow:0 8px 36px rgba(244,63,94,0.5);transform:translateY(-1px)}
     .btn-primary:active{transform:translateY(0)}
-    .btn-code{background:rgba(244,63,94,0.12);border:1px solid rgba(244,63,94,0.25);color:#fb7185;transition:all .3s;white-space:nowrap}
+    .email-row{display:flex;align-items:stretch;gap:8px}
+    .btn-code{background:rgba(244,63,94,0.12);border:1px solid rgba(244,63,94,0.25);color:#fb7185;transition:all .3s;white-space:nowrap;padding:0 14px}
     .btn-code:hover{background:rgba(244,63,94,0.2)}
     .btn-code:disabled{opacity:0.4;cursor:not-allowed}
     .btn-secondary{background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);transition:all .3s}
     .btn-secondary:hover{background:rgba(255,255,255,0.08);border-color:rgba(244,63,94,0.3)}
+    .btn-primary:disabled{opacity:0.6;cursor:not-allowed;transform:none}
+    .pw-toggle{position:absolute;right:12px;top:50%;transform:translateY(-50%);background:none;border:none;color:rgba(255,255,255,0.35);cursor:pointer;padding:2px;display:flex;align-items:center;justify-content:center;transition:color .2s}
+    .pw-toggle:hover{color:rgba(255,255,255,0.75)}
   </style>
 </head>
 <body class="flex items-center justify-center px-4 py-8">
   <div class="stars" id="stars"></div>
-  <main class="card rounded-3xl p-10 max-w-sm w-full text-center" role="main" aria-label="邮箱注册">
+  <main class="card rounded-3xl p-8 max-w-sm w-full text-center" role="main" aria-label="邮箱注册">
     <div class="logo-wrap">
-      <div class="logo w-18 h-18 mx-auto mb-6 rounded-2xl flex items-center justify-center text-4xl" style="width:72px;height:72px" aria-hidden="true">🍑</div>
+      <div class="logo w-16 h-16 mx-auto mb-5 rounded-2xl flex items-center justify-center text-3xl" style="width:64px;height:64px" aria-hidden="true">🍑</div>
     </div>
     <h1 class="text-2xl font-bold text-white mb-1">邮箱注册</h1>
-    <p class="text-gray-500 text-xs mb-8 tracking-widest">CREATE ACCOUNT</p>
+    <p class="text-gray-500 text-xs mb-6 tracking-widest">CREATE ACCOUNT</p>
     <% if (registrationClosed) { %>
       <div class="rounded-xl p-5 mb-5" style="border:1px solid rgba(251,191,36,0.2);background:rgba(251,191,36,0.06)">
         <p class="text-amber-300 text-sm">🚫 本站暂未开放注册</p>
+      </div>
+      <a href="/auth/login" class="btn-secondary block w-full text-gray-300 font-medium py-3 px-6 rounded-xl text-sm text-center">返回登录</a>
+    <% } else if (typeof maxUsersReached !== 'undefined' && maxUsersReached) { %>
+      <div class="rounded-xl p-5 mb-5" style="border:1px solid rgba(251,191,36,0.2);background:rgba(251,191,36,0.06)">
+        <p class="text-amber-300 text-sm">🚫 注册人数已达上限，暂不接受新用户</p>
       </div>
       <a href="/auth/login" class="btn-secondary block w-full text-gray-300 font-medium py-3 px-6 rounded-xl text-sm text-center">返回登录</a>
     <% } else { %>
@@ -70,40 +79,42 @@
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
       <% if (!firstUserMode && inviteEnabled) { %>
       <label class="text-gray-500 text-xs block mb-1.5 ml-1">邀请码</label>
-      <div class="input-wrap mb-3">
+      <div class="input-wrap mb-2">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21 11.25v8.25a1.5 1.5 0 01-1.5 1.5H5.25a1.5 1.5 0 01-1.5-1.5v-8.25M12 4.875A2.625 2.625 0 109.375 7.5H12m0-2.625V7.5m0-2.625A2.625 2.625 0 1114.625 7.5H12m0 0V21m-8.625-9.75h18c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125h-18c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z"/></svg>
-        <input type="text" name="inviteCode" id="reg-invite-code" required autocomplete="off" class="inp uppercase" style="letter-spacing:0.15em;text-align:center;padding-left:42px" value="<%= inviteCode %>" placeholder="输入邀请码">
+        <input type="text" name="inviteCode" id="reg-invite-code" required autocomplete="off" class="inp uppercase" style="letter-spacing:0.15em;text-align:center;padding-left:40px;padding-right:40px" value="<%= inviteCode %>" placeholder="输入邀请码">
       </div>
-      <p class="text-gray-600 text-[11px] mb-4 ml-1">邀请码 7 天内有效，仅限使用一次 · 受邀注册赠 30 GB 流量（注册后需按规定绑定 TG）</p>
+      <p class="text-gray-600 text-[11px] mb-3 ml-1">邀请码 7 天内有效，仅限使用一次 · 受邀注册赠 30 GB 流量（注册后需按规定绑定 TG）</p>
       <% } %>
       <label class="text-gray-500 text-xs block mb-1.5 ml-1">邮箱</label>
-      <div class="flex gap-2 mb-2">
-        <div class="input-wrap flex-1">
+      <div class="email-row mb-2">
+        <div class="input-wrap flex-1 min-w-0">
           <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75"/></svg>
-          <input type="email" name="email" id="reg-email" required autocomplete="email" class="inp" value="<%= email %>">
+          <input type="email" name="email" id="reg-email" required autocomplete="email" class="inp" value="<%= email %>" placeholder="请输入邮箱">
         </div>
-        <button type="button" id="btn-send-code" class="btn-code shrink-0 px-4 py-2 rounded-xl text-xs font-medium">发送验证码</button>
+        <button type="button" id="btn-send-code" class="btn-code shrink-0 rounded-xl text-xs font-medium">发送验证码</button>
       </div>
       <% if (allowedDomains) { %>
         <p class="text-gray-600 text-[11px] mb-2 ml-1">仅支持 <span class="text-rose-400"><%= allowedDomains.split(',').map(d => '@' + d).join('、') %></span> 邮箱注册</p>
       <% } %>
-      <p class="text-gray-500 text-[11px] mb-3 ml-1 leading-relaxed">提示：Gmail 注册请使用不带点号(.)或加号(+)的纯净地址；若未收到验证码，请务必检查【垃圾邮件箱】。</p>
+      <p class="text-gray-500 text-[11px] mb-3 ml-1 leading-relaxed">提示：Gmail 注册请使用不带点号(.)或加号(+)的纯净地址；若未收到验证码，请检查垃圾邮件或广告邮件文件夹。</p>
       <label class="text-gray-500 text-xs block mb-1.5 ml-1">验证码</label>
-      <div class="input-wrap mb-4">
+      <div class="input-wrap mb-3">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z"/></svg>
-        <input type="text" name="code" maxlength="6" required autocomplete="one-time-code" inputmode="numeric" class="inp" style="letter-spacing:6px;text-align:center;padding-left:42px" placeholder="6位验证码">
+        <input type="text" name="code" id="reg-code" maxlength="6" required autocomplete="one-time-code" inputmode="numeric" class="inp" style="letter-spacing:6px;text-align:center;padding-left:40px;padding-right:40px" placeholder="6位验证码">
       </div>
       <label class="text-gray-500 text-xs block mb-1.5 ml-1">密码</label>
-      <div class="input-wrap mb-4">
+      <div class="input-wrap mb-3">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/></svg>
-        <input type="password" name="password" minlength="8" required autocomplete="new-password" class="inp" placeholder="至少8位密码">
+        <input type="password" name="password" id="reg-password" minlength="8" maxlength="128" required autocomplete="new-password" class="inp" style="padding-right:40px" placeholder="至少8位密码">
+        <button type="button" class="pw-toggle" data-toggle-pw="reg-password" aria-label="显示或隐藏密码">👁</button>
       </div>
       <label class="text-gray-500 text-xs block mb-1.5 ml-1">确认密码</label>
-      <div class="input-wrap mb-6">
+      <div class="input-wrap mb-5">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/></svg>
-        <input type="password" name="passwordConfirm" minlength="8" required autocomplete="new-password" class="inp" placeholder="再次输入密码">
+        <input type="password" name="passwordConfirm" id="reg-password-confirm" minlength="8" maxlength="128" required autocomplete="new-password" class="inp" style="padding-right:40px" placeholder="再次输入密码">
+        <button type="button" class="pw-toggle" data-toggle-pw="reg-password-confirm" aria-label="显示或隐藏确认密码">👁</button>
       </div>
-      <button type="submit" class="btn-primary w-full text-white font-semibold py-3 px-6 rounded-xl text-sm">注册并登录</button>
+      <button type="submit" id="btn-register-submit" class="btn-primary w-full text-white font-semibold py-3 px-6 rounded-xl text-sm">注册并登录</button>
     </form>
     <a href="/auth/login" class="btn-secondary block w-full text-gray-300 font-medium py-3 px-6 rounded-xl text-sm text-center mt-3">
       返回登录
@@ -113,12 +124,80 @@
   <script nonce="<%= nonce %>">
     !function(){const c=document.getElementById('stars');for(let i=0;i<60;i++){const s=document.createElement('div');s.className='star';s.style.cssText='left:'+Math.random()*100+'%;top:'+Math.random()*100+'%;--d:'+(2+Math.random()*4)+'s;animation-delay:-'+Math.random()*4+'s;width:'+(1+Math.random()*2)+'px;height:'+(1+Math.random()*2)+'px';c.appendChild(s)}}();
 
+    // 清理地址栏中一次性 error / message 参数，防止刷新重复弹出
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('error') || url.searchParams.has('message')) {
+        url.searchParams.delete('error');
+        url.searchParams.delete('message');
+        window.history.replaceState({}, '', url.pathname + (url.searchParams.toString() ? '?' + url.searchParams.toString() : ''));
+      }
+    } catch {}
+
+    // 密码可见性切换
+    document.querySelectorAll('[data-toggle-pw]').forEach((toggleBtn) => {
+      toggleBtn.addEventListener('click', () => {
+        const input = document.getElementById(toggleBtn.dataset.togglePw);
+        if (!input) return;
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        toggleBtn.style.opacity = show ? '1' : '0.6';
+      });
+    });
+
+    const COOLDOWN_KEY = 'reg_code_cooldown_until';
     const btn = document.getElementById('btn-send-code');
-    if(btn) btn.addEventListener('click', async () => {
-      const email = document.getElementById('reg-email').value.trim();
+    let cooldownTimer = null;
+
+    function startCooldown(untilMs) {
+      if (!btn) return;
+      if (cooldownTimer) clearInterval(cooldownTimer);
+      try { sessionStorage.setItem(COOLDOWN_KEY, String(untilMs)); } catch {}
+      const renderTick = () => {
+        const remain = Math.ceil((untilMs - Date.now()) / 1000);
+        if (remain <= 0) {
+          clearInterval(cooldownTimer);
+          cooldownTimer = null;
+          try { sessionStorage.removeItem(COOLDOWN_KEY); } catch {}
+          btn.disabled = false;
+          btn.textContent = '重新发送';
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = remain + 's';
+      };
+      renderTick();
+      cooldownTimer = setInterval(renderTick, 1000);
+    }
+
+    try {
+      const savedUntil = Number(sessionStorage.getItem(COOLDOWN_KEY) || 0);
+      if (savedUntil > Date.now()) startCooldown(savedUntil);
+    } catch {}
+
+    if (btn) btn.addEventListener('click', async () => {
+      const emailEl = document.getElementById('reg-email');
+      const email = emailEl ? emailEl.value.trim() : '';
       const inviteCodeInput = document.getElementById('reg-invite-code');
       const inviteCode = inviteCodeInput ? inviteCodeInput.value.trim().toUpperCase() : '';
-      if (!email) return;
+      if (inviteCodeInput) inviteCodeInput.value = inviteCode;
+
+      if (inviteCodeInput && !inviteCode) {
+        showToast('请先输入邀请码');
+        inviteCodeInput.focus();
+        return;
+      }
+      if (!email) {
+        showToast('请先输入注册邮箱');
+        emailEl?.focus();
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        showToast('邮箱格式不正确');
+        emailEl?.focus();
+        return;
+      }
+
       btn.disabled = true;
       btn.textContent = '发送中…';
       try {
@@ -127,30 +206,82 @@
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': '<%= csrfToken %>' },
           body: JSON.stringify({ email, inviteCode })
         });
-        const data = await res.json();
+        const rawText = await res.text();
+        let data = null;
+        try { data = JSON.parse(rawText); } catch {}
+        if (!data) {
+          btn.disabled = false;
+          btn.textContent = '发送验证码';
+          if (res.status === 403) showToast('页面安全令牌已过期，请刷新页面后重试');
+          else if (res.status === 429) showToast(rawText || '请求过于频繁，请稍后再试');
+          else showToast('服务器返回异常，请稍后重试');
+          return;
+        }
         if (data.ok) {
           if (data.skipCode) {
-            document.querySelector('input[name="code"]').value = '000000';
+            document.getElementById('reg-code').value = '000000';
             btn.textContent = '已跳过';
             showToast('首位用户无需验证码，请直接设置密码并注册');
             return;
           }
-          let sec = 60;
-          btn.textContent = sec + 's';
-          showToast('验证码已发送！若未在收件箱收到，请务必检查【垃圾邮件箱】。');
-          const t = setInterval(() => {
-            if (--sec <= 0) { clearInterval(t); btn.disabled = false; btn.textContent = '重新发送'; }
-            else btn.textContent = sec + 's';
-          }, 1000);
+          startCooldown(Date.now() + 60 * 1000);
+          showToast('验证码已发送！若未在收件箱收到，请检查垃圾邮件或广告邮件文件夹。');
         } else {
-          btn.disabled = false;
-          btn.textContent = '发送验证码';
+          if (data.retryAfterSec) {
+            startCooldown(Date.now() + Number(data.retryAfterSec) * 1000);
+          } else {
+            btn.disabled = false;
+            btn.textContent = '发送验证码';
+          }
           showToast(data.error || '发送失败');
         }
       } catch {
         btn.disabled = false;
         btn.textContent = '发送验证码';
-        showToast('网络错误');
+        showToast('网络错误，请检查网络连接后重试');
+      }
+    });
+
+    const regForm = document.getElementById('reg-form');
+    const submitBtn = document.getElementById('btn-register-submit');
+    if (regForm) regForm.addEventListener('submit', (e) => {
+      const inviteCodeInput = document.getElementById('reg-invite-code');
+      if (inviteCodeInput) {
+        inviteCodeInput.value = inviteCodeInput.value.trim().toUpperCase();
+        if (!inviteCodeInput.value) {
+          e.preventDefault();
+          showToast('请输入邀请码');
+          inviteCodeInput.focus();
+          return;
+        }
+      }
+      const codeEl = document.getElementById('reg-code');
+      const code = codeEl ? codeEl.value.replace(/\s/g, '') : '';
+      if (!/^\d{6}$/.test(code)) {
+        e.preventDefault();
+        showToast('请输入 6 位数字验证码');
+        codeEl?.focus();
+        return;
+      }
+      const pwEl = document.getElementById('reg-password');
+      const pw2El = document.getElementById('reg-password-confirm');
+      const pw = pwEl ? pwEl.value : '';
+      const pw2 = pw2El ? pw2El.value : '';
+      if (pw.length < 8 || pw.length > 128) {
+        e.preventDefault();
+        showToast('密码长度需为 8 ~ 128 位');
+        pwEl?.focus();
+        return;
+      }
+      if (pw !== pw2) {
+        e.preventDefault();
+        showToast('两次输入的密码不一致');
+        pw2El?.focus();
+        return;
+      }
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = '注册中...';
       }
     });
 
