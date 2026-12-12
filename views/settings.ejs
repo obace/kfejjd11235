@@ -1,0 +1,438 @@
+<%- include('partials/head', { title: '个人设置' }) %>
+
+  <!-- 导航 -->
+  <nav class="glass-solid sticky top-0 z-40 px-6 py-3">
+    <div class="max-w-6xl mx-auto flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 rounded-lg flex items-center justify-center text-sm" style="background:linear-gradient(135deg,#f43f5e,#a855f7)">⚙️</div>
+        <span class="text-white font-semibold hidden sm:block">个人设置</span>
+      </div>
+      <div class="flex items-center gap-3">
+        <span class="text-gray-300 text-sm hidden sm:block"><span id="nav-settings-name"><%= user.name || user.username %></span><% if (userGroup && userGroup.badge) { %> <span style="background:#b8860b;color:#fff;padding:1px 6px;border-radius:5px;font-size:11px"><%= userGroup.badge %> <%= userGroup.name %></span><% } %></span>
+        <a href="/" class="text-xs px-3 py-1.5 rounded-full glass text-gray-300 hover:text-white transition">返回面板</a>
+        <form method="POST" action="/auth/logout" class="inline"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><button type="submit" class="text-xs px-3 py-1.5 rounded-full glass text-gray-300 hover:text-red-400 transition cursor-pointer">退出</button></form>
+      </div>
+    </div>
+  </nav>
+
+  <main class="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-4">
+    <div class="glass rounded-2xl p-5">
+      <h1 class="text-white text-lg font-semibold">账号中心与安全设置</h1>
+      <p class="text-gray-400 text-xs mt-1">管理个人资料、登录密码、Telegram 换绑、近 7 天流量使用趋势以及隐私安全记录</p>
+    </div>
+
+    <div id="settings-loading" class="glass rounded-2xl p-8 text-center text-gray-400 text-sm">正在加载账号数据...</div>
+
+    <div id="settings-grid" class="hidden set-grid">
+      <!-- 卡片 1: 基础档案与昵称 -->
+      <section id="profile" class="glass rounded-2xl p-5 set-card">
+        <div class="set-card-head">
+          <h2 class="text-white font-semibold text-sm">👤 基础档案</h2>
+          <span id="set-auth-badge" class="set-tag">-</span>
+        </div>
+        <div class="set-info-grid set-info-grid-grow">
+          <div class="set-info-box"><span>用户名</span><strong id="set-username">-</strong></div>
+          <div class="set-info-box"><span>用户组</span><strong id="set-group">-</strong></div>
+          <div class="set-info-box"><span>绑定邮箱</span><strong id="set-email">-</strong></div>
+          <div class="set-info-box"><span>注册时间</span><strong id="set-created">-</strong></div>
+          <div class="set-info-box"><span>账号到期</span><strong id="set-expires">-</strong></div>
+          <div class="set-info-box"><span>剩余可用流量</span><strong id="set-remaining-head">-</strong></div>
+        </div>
+        <div class="set-sub-box mt-auto">
+          <label for="set-name-input" class="text-gray-400 text-xs block mb-2">显示昵称（1-32 个字符）</label>
+          <div class="set-row">
+            <input type="text" id="set-name-input" maxlength="32" class="set-inp" placeholder="输入新昵称">
+            <button type="button" id="btn-save-profile" class="set-btn-primary">保存昵称</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 卡片 2: 登录密码与 Telegram 绑定/换绑 -->
+      <section class="glass rounded-2xl p-5 set-card">
+        <div>
+          <div class="set-card-head">
+            <h2 class="text-white font-semibold text-sm">🔐 <%= (user && user.password_hash) ? '登录密码' : '登录安全' %></h2>
+          </div>
+          <% if (user && user.password_hash) { %>
+          <div id="set-pw-form" class="set-stack">
+            <div class="set-pw-wrap">
+              <input type="password" id="set-cur-pw" autocomplete="current-password" class="set-inp set-inp-pw" placeholder="当前密码">
+              <button type="button" class="set-pw-eye" data-toggle-pw="set-cur-pw" aria-label="显示或隐藏当前密码">👁</button>
+            </div>
+            <div class="set-pw-grid">
+              <div class="set-pw-wrap">
+                <input type="password" id="set-new-pw" minlength="8" maxlength="128" autocomplete="new-password" class="set-inp set-inp-pw" placeholder="新密码（8-128 位）">
+                <button type="button" class="set-pw-eye" data-toggle-pw="set-new-pw" aria-label="显示或隐藏新密码">👁</button>
+              </div>
+              <div class="set-pw-wrap">
+                <input type="password" id="set-confirm-pw" minlength="8" maxlength="128" autocomplete="new-password" class="set-inp set-inp-pw" placeholder="确认新密码">
+                <button type="button" class="set-pw-eye" data-toggle-pw="set-confirm-pw" aria-label="显示或隐藏确认密码">👁</button>
+              </div>
+            </div>
+            <div class="flex justify-end">
+              <button type="button" id="btn-change-pw" class="set-btn-primary">修改密码</button>
+            </div>
+          </div>
+          <div id="set-oauth-pw-tip" class="hidden set-sub-box text-gray-400 text-xs">
+            当前账号通过第三方联合登录，无需设置或修改本地密码。
+          </div>
+          <% } else { %>
+          <div id="set-oauth-pw-tip" class="set-sub-box text-gray-300 text-xs leading-relaxed">
+            🔗 当前账号通过第三方联合登录（NodeLoc）授权认证，免密登录安全有效，无需在此设置或修改密码。
+          </div>
+          <% } %>
+        </div>
+
+        <div id="tg" class="set-divider-top mt-4 pt-4">
+          <div class="set-card-head">
+            <h2 class="text-white font-semibold text-sm">✈️ Telegram 绑定与换绑</h2>
+          </div>
+          <div class="set-sub-box">
+            <div class="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <div class="text-gray-400 text-xs">当前绑定状态</div>
+                <div id="set-tg-status" class="text-sm text-white font-medium mt-1">-</div>
+              </div>
+              <div id="set-tg-actions"></div>
+            </div>
+            <p id="set-tg-cooldown" class="text-xs text-gray-400 mt-3"></p>
+            <p class="text-[11px] text-gray-500 mt-1.5 leading-relaxed">
+              若旧 Telegram 被封禁、注销或无法登录，可解绑后重新绑定新账号；自助换绑每 7 天限 1 次，换绑不重复发放绑定流量礼包。
+            </p>
+          </div>
+          <div id="set-tg-rebind-box" class="hidden set-sub-box mt-3">
+            <div class="text-xs font-medium text-cyan-300 mb-2">请使用新 Telegram 账号完成绑定</div>
+            <div class="flex flex-wrap gap-2 items-center">
+              <a id="set-tg-open-link" href="#" target="_blank" rel="noopener noreferrer" class="set-btn-cyan">打开 Telegram 一键绑定</a>
+              <button type="button" id="btn-copy-tg-cmd" class="set-btn-ghost">复制 /bind 命令</button>
+            </div>
+            <code id="set-tg-cmd-text" class="block mt-2 text-xs text-cyan-300 bg-black/30 px-3 py-2 rounded-lg font-mono break-all"></code>
+          </div>
+        </div>
+      </section>
+
+      <!-- 卡片 3: 最近 7 天流量使用记录 -->
+      <section id="traffic" class="glass rounded-2xl p-5 set-card">
+        <div class="set-card-head">
+          <h2 class="text-white font-semibold text-sm">📊 最近 7 天流量记录</h2>
+          <span class="text-gray-500 text-xs">北京时间每日统计</span>
+        </div>
+        <div id="set-traffic-summary" class="set-info-grid"></div>
+        <div class="set-sub-box set-traffic-box">
+          <div id="set-traffic-7d" class="set-traffic-list"></div>
+        </div>
+      </section>
+
+      <!-- 卡片 4: 最近安全记录（严格无 IP） -->
+      <section id="security" class="glass rounded-2xl p-5 set-card">
+        <div class="set-card-head">
+          <h2 class="text-white font-semibold text-sm">🛡️ 最近安全记录</h2>
+          <span class="set-tag set-tag-green">隐私保护 · 无 IP</span>
+        </div>
+        <div class="text-xs text-emerald-300/90 mb-3 px-3 py-2 rounded-xl" style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.2)">
+          为保护您的隐私，此处仅展示操作时间与登录浏览器/客户端 UA，不记录也不展示任何 IP 地址。
+        </div>
+        <div id="set-security-list" class="set-sec-list"></div>
+      </section>
+    </div>
+  </main>
+
+  <script nonce="<%= nonce %>">
+    function esc(s) {
+      if (s == null) return '';
+      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+    }
+    function fmtBytes(b) {
+      if (b == null || b <= 0) return '0 B';
+      const u = ['B','KB','MB','GB','TB'];
+      const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1);
+      return (b / Math.pow(1024, i)).toFixed(i > 0 ? 2 : 0) + ' ' + u[i];
+    }
+
+    document.querySelectorAll('[data-toggle-pw]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const inp = document.getElementById(btn.dataset.togglePw);
+        if (!inp) return;
+        const show = inp.type === 'password';
+        inp.type = show ? 'text' : 'password';
+        btn.style.opacity = show ? '1' : '0.55';
+      });
+    });
+
+    function showBindTarget(url, command) {
+      const box = document.getElementById('set-tg-rebind-box');
+      const link = document.getElementById('set-tg-open-link');
+      const cmdEl = document.getElementById('set-tg-cmd-text');
+      if (!box) return;
+      box.dataset.shownOnce = '1';
+      box.classList.remove('hidden');
+      if (link) {
+        if (url) { link.href = url; link.classList.remove('hidden'); }
+        else link.classList.add('hidden');
+      }
+      if (cmdEl) cmdEl.textContent = command || '';
+      const copyBtn = document.getElementById('btn-copy-tg-cmd');
+      if (copyBtn) {
+        copyBtn.onclick = () => {
+          if (!command) return;
+          navigator.clipboard.writeText(command).then(() => toast('✅ 绑定命令已复制'));
+        };
+      }
+    }
+
+    async function handleDirectBindTg() {
+      try {
+        const res = await fetch('/api/tg-bind-token', {
+          method: 'POST',
+          headers: { 'X-CSRF-Token': '<%= csrfToken %>' }
+        });
+        const d = await res.json();
+        if (d.ok) showBindTarget(d.url, d.command);
+        else toast(d.error || '获取绑定链接失败', 2500, 'error');
+      } catch (_) {
+        toast('网络错误，请重试', 2500, 'error');
+      }
+    }
+
+    async function handleRebindTg() {
+      if (!confirm('确认解绑当前 Telegram 并换绑新账号？\n说明：换绑后需使用新 Telegram 重新绑定，每 7 天仅限自助换绑 1 次，不重复发放绑定流量礼包。')) return;
+      const btn = document.getElementById('btn-settings-rebind-tg');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/tg-unbind', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': '<%= csrfToken %>' },
+          body: '{}'
+        });
+        const d = await res.json();
+        if (!d.ok) {
+          toast(d.error || '解绑失败', 3000, 'error');
+          if (btn && !d.remainingMs) btn.disabled = false;
+          return;
+        }
+        toast('✅ 旧 Telegram 已解绑，请使用新账号完成绑定');
+        showBindTarget(d.url, d.command);
+        loadOverview();
+      } catch (_) {
+        toast('网络错误，请重试', 2500, 'error');
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function renderOverview(d) {
+      document.getElementById('settings-loading')?.classList.add('hidden');
+      document.getElementById('settings-grid')?.classList.remove('hidden');
+
+      const p = d.profile || {};
+      const ts = d.traffic?.summary || {};
+      document.getElementById('set-username').textContent = p.username || '-';
+      document.getElementById('set-group').textContent = (p.groupBadge ? p.groupBadge + ' ' : '') + (p.groupName || '-');
+      document.getElementById('set-email').textContent = p.email || '未设置';
+      document.getElementById('set-created').textContent = p.createdAtDisplay || '-';
+      document.getElementById('set-expires').textContent = p.expiresAtDisplay || '永不过期';
+      document.getElementById('set-remaining-head').textContent = ts.remaining < 0 ? '∞' : fmtBytes(ts.remaining || 0);
+      document.getElementById('set-auth-badge').textContent = p.authType === 'nodeloc' ? 'NodeLoc 联合登录' : '邮箱账号';
+      document.getElementById('set-name-input').value = p.name || '';
+
+      const pwForm = document.getElementById('set-pw-form');
+      const oauthTip = document.getElementById('set-oauth-pw-tip');
+      if (p.hasPassword) {
+        pwForm?.classList.remove('hidden');
+        oauthTip?.classList.add('hidden');
+      } else {
+        pwForm?.classList.add('hidden');
+        oauthTip?.classList.remove('hidden');
+      }
+
+      const tg = d.tg || {};
+      const tgStatusEl = document.getElementById('set-tg-status');
+      const tgActionsEl = document.getElementById('set-tg-actions');
+      const tgCooldownEl = document.getElementById('set-tg-cooldown');
+      const rebindBox = document.getElementById('set-tg-rebind-box');
+      if (!tg.botEnabled) {
+        tgStatusEl.textContent = 'Telegram 机器人未启用';
+        tgActionsEl.innerHTML = '';
+        tgCooldownEl.textContent = '';
+      } else if (tg.bound) {
+        tgStatusEl.innerHTML = '<span class="text-emerald-300">✅ 已绑定</span> <span class="text-gray-400 text-xs">(TG ID: ' + esc(tg.telegramId) + ')</span>';
+        const inCooldown = Number(tg.unbindRemainingMs || 0) > 0;
+        tgActionsEl.innerHTML = '<button type="button" id="btn-settings-rebind-tg" class="set-btn-warn"' + (inCooldown ? ' disabled' : '') + '>换绑 Telegram</button>';
+        tgCooldownEl.textContent = inCooldown
+          ? '冷却中：每 7 天限自助换绑 1 次，下次可换绑时间 ' + (tg.nextUnbindAtDisplay || '')
+          : '当前可执行换绑（7 天冷却已就绪）';
+        document.getElementById('btn-settings-rebind-tg')?.addEventListener('click', handleRebindTg);
+      } else {
+        tgStatusEl.innerHTML = '<span class="text-amber-300">⚠️ 当前未绑定 Telegram</span>';
+        tgActionsEl.innerHTML = '<button type="button" id="btn-settings-bind-tg" class="set-btn-cyan">立即获取绑定链接</button>';
+        tgCooldownEl.textContent = '请点击按钮前往 Telegram 完成绑定。';
+        document.getElementById('btn-settings-bind-tg')?.addEventListener('click', handleDirectBindTg);
+      }
+      if (!tg.bound && !rebindBox.dataset.shownOnce) {
+        rebindBox?.classList.add('hidden');
+      }
+
+      document.getElementById('set-traffic-summary').innerHTML =
+        '<div class="set-info-box"><span>累计上行</span><strong>' + fmtBytes(ts.up || 0) + '</strong></div>' +
+        '<div class="set-info-box"><span>累计下行</span><strong>' + fmtBytes(ts.down || 0) + '</strong></div>' +
+        '<div class="set-info-box"><span>已计费使用</span><strong>' + fmtBytes(ts.billed || 0) + '</strong></div>' +
+        '<div class="set-info-box"><span>免扣赠送流量</span><strong>' + fmtBytes(ts.free || 0) + '</strong></div>';
+
+      const daily = d.traffic?.daily7 || [];
+      const maxTotal = Math.max(1, ...daily.map((x) => x.total || 0));
+      document.getElementById('set-traffic-7d').innerHTML = daily.map((row) => {
+        const pct = row.total > 0 ? Math.max(3, Math.round((row.total / maxTotal) * 100)) : 0;
+        return '<div>' +
+          '<div class="flex justify-between text-xs mb-1"><span class="text-gray-300 font-mono">' + esc(row.date) + '</span>' +
+          '<span class="text-gray-400">↑' + fmtBytes(row.up) + ' ↓' + fmtBytes(row.down) + ' · <strong class="text-white">' + fmtBytes(row.total) + '</strong></span></div>' +
+          '<div class="set-bar-track"><div class="set-bar-fill" style="width:' + pct + '%"></div></div>' +
+        '</div>';
+      }).join('');
+
+      const logs = d.securityLogs || [];
+      const secEl = document.getElementById('set-security-list');
+      if (logs.length === 0) {
+        secEl.innerHTML = '<div class="text-gray-500 text-xs text-center py-6">暂无安全操作记录</div>';
+      } else {
+        secEl.innerHTML = logs.map((l) =>
+          '<div class="set-sec-item">' +
+            '<div class="flex items-center justify-between gap-2">' +
+              '<span class="text-white text-xs font-medium">' + esc(l.actionLabel) + '</span>' +
+              '<span class="text-gray-400 text-[11px] font-mono">' + esc(l.timeDisplay) + '</span>' +
+            '</div>' +
+            '<div class="text-cyan-300 text-xs mt-1">' + esc(l.browserLabel) + '</div>' +
+            (l.ua ? '<div class="text-gray-500 text-[11px] mt-0.5 break-all">' + esc(l.ua) + '</div>' : '') +
+          '</div>'
+        ).join('');
+      }
+    }
+
+    async function loadOverview() {
+      try {
+        const res = await fetch('/api/account/overview', { cache: 'no-store' });
+        const d = await res.json();
+        if (!res.ok || !d.ok) {
+          toast(d.error || '加载账号数据失败', 2500, 'error');
+          return;
+        }
+        renderOverview(d);
+        if (window.location.hash === '#tg') {
+          const el = document.getElementById('tg');
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            el.classList.add('set-highlight');
+            setTimeout(() => el.classList.remove('set-highlight'), 1800);
+          }
+        }
+      } catch (_) {
+        toast('加载账号数据失败', 2500, 'error');
+      }
+    }
+
+    document.getElementById('btn-save-profile')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btn-save-profile');
+      const name = document.getElementById('set-name-input')?.value?.trim() || '';
+      if (!name || name.length > 32) {
+        toast('昵称长度需为 1 ~ 32 个字符', 2500, 'error');
+        return;
+      }
+      const done = btnLoading(btn, '保存中...');
+      try {
+        const res = await fetch('/api/account/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': '<%= csrfToken %>' },
+          body: JSON.stringify({ name })
+        });
+        const d = await res.json();
+        if (res.ok && d.ok) {
+          const navName = document.getElementById('nav-settings-name');
+          if (navName) navName.textContent = d.name;
+          toast('✅ 昵称已更新');
+          loadOverview();
+        } else {
+          toast(d.error || '保存失败', 2500, 'error');
+        }
+      } catch (_) {
+        toast('网络错误', 2500, 'error');
+      } finally {
+        done();
+      }
+    });
+
+    document.getElementById('btn-change-pw')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btn-change-pw');
+      const currentPassword = document.getElementById('set-cur-pw')?.value || '';
+      const newPassword = document.getElementById('set-new-pw')?.value || '';
+      const confirmPassword = document.getElementById('set-confirm-pw')?.value || '';
+      if (!currentPassword) { toast('请输入当前密码', 2500, 'error'); return; }
+      if (newPassword.length < 8 || newPassword.length > 128) { toast('新密码长度需为 8 ~ 128 位', 2500, 'error'); return; }
+      if (newPassword !== confirmPassword) { toast('两次输入的新密码不一致', 2500, 'error'); return; }
+
+      const done = btnLoading(btn, '提交中...');
+      try {
+        const res = await fetch('/api/account/change-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': '<%= csrfToken %>' },
+          body: JSON.stringify({ currentPassword, newPassword, confirmPassword })
+        });
+        const d = await res.json();
+        if (res.ok && d.ok) {
+          document.getElementById('set-cur-pw').value = '';
+          document.getElementById('set-new-pw').value = '';
+          document.getElementById('set-confirm-pw').value = '';
+          toast('✅ 密码已修改');
+          loadOverview();
+        } else {
+          toast(d.error || '修改失败', 2500, 'error');
+        }
+      } catch (_) {
+        toast('网络错误', 2500, 'error');
+      } finally {
+        done();
+      }
+    });
+
+    loadOverview();
+  </script>
+
+  <style nonce="<%= nonce %>">
+    .hidden{display:none!important}
+    .set-grid{display:grid;grid-template-columns:1fr;gap:16px}
+    @media(min-width:1024px){.set-grid{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}}
+    .set-card{display:flex;flex-direction:column;height:100%;min-width:0}
+    .set-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:26px;margin-bottom:12px}
+    .set-tag{font-size:11px;color:#d1d5db;background:rgba(255,255,255,0.08);padding:2px 8px;border-radius:999px;white-space:nowrap}
+    .set-tag-green{color:#6ee7b7;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.3)}
+    .set-info-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr;gap:10px;margin-bottom:12px}
+    .set-info-grid-grow{flex:1}
+    .set-info-box{min-width:0;background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.06);border-radius:12px;padding:11px 12px;display:flex;flex-direction:column;justify-content:center;gap:4px}
+    .set-info-box span{font-size:11px;color:#6b7280}
+    .set-info-box strong{font-size:13px;color:#e5e7eb;font-weight:600;word-break:break-word}
+    .set-sub-box{background:rgba(0,0,0,0.24);border:1px solid rgba(255,255,255,0.06);border-radius:14px;padding:14px}
+    .set-divider-top{border-top:1px solid rgba(255,255,255,0.08);margin-top:auto}
+    .set-row{display:flex;gap:8px;align-items:center}
+    .set-stack{display:flex;flex-direction:column;gap:8px}
+    .set-pw-grid{display:grid;grid-template-columns:1fr;gap:8px}
+    @media(min-width:640px){.set-pw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    .set-inp{width:100%;min-width:0;background:rgba(255,255,255,0.05);color:#fff;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.1);font-size:13px;outline:none;transition:border-color .2s}
+    .set-inp:focus{border-color:rgba(244,63,94,0.55)}
+    .set-pw-wrap{position:relative}
+    .set-inp-pw{padding-right:38px}
+    .set-pw-eye{position:absolute;right:10px;top:50%;transform:translateY(-50%);background:none;border:none;color:rgba(255,255,255,0.45);cursor:pointer;padding:2px;font-size:14px}
+    .set-pw-eye:hover{color:#fff}
+    .set-btn-primary{background:#e11d48;color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+    .set-btn-primary:hover{background:#f43f5e}
+    .set-btn-primary:disabled{opacity:.5;cursor:not-allowed}
+    .set-btn-warn{background:rgba(245,158,11,0.18);color:#fcd34d;border:1px solid rgba(245,158,11,0.35);border-radius:10px;padding:8px 14px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+    .set-btn-warn:disabled{opacity:.45;cursor:not-allowed}
+    .set-btn-cyan{display:inline-block;background:rgba(14,165,233,0.2);color:#7dd3fc;border:1px solid rgba(14,165,233,0.4);border-radius:10px;padding:8px 14px;font-size:12px;font-weight:600;text-decoration:none;cursor:pointer;white-space:nowrap}
+    .set-btn-ghost{background:rgba(255,255,255,0.08);color:#e5e7eb;border:none;border-radius:10px;padding:8px 12px;font-size:12px;cursor:pointer;white-space:nowrap}
+    .set-traffic-box{flex:1;display:flex;flex-direction:column;justify-content:center}
+    .set-traffic-list{display:flex;flex-direction:column;gap:12px}
+    .set-bar-track{height:6px;background:rgba(255,255,255,0.08);border-radius:999px;overflow:hidden}
+    .set-bar-fill{height:100%;background:linear-gradient(90deg,#06b6d4,#10b981);border-radius:999px}
+    .set-sec-list{flex:1;display:flex;flex-direction:column;gap:8px;min-height:260px;max-height:360px;overflow-y:auto;padding-right:2px}
+    .set-sec-item{background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.06);border-radius:12px;padding:10px 12px}
+    .set-highlight{box-shadow:0 0 0 2px rgba(41,182,246,0.55);border-radius:14px;transition:box-shadow .3s}
+  </style>
+
+<%- include('partials/foot') %>

@@ -450,6 +450,15 @@ router.post('/api/reset-subscription', requireAuth, csrfProtection, (req, res) =
   }
 });
 
+router.get('/settings', requireAuth, (req, res) => {
+  const user = db.getUserById(req.user.id) || req.user;
+  res.render('settings', {
+    user,
+    userGroup: getGroup(user.trust_level),
+    nonce: res.locals.nonce || '',
+  });
+});
+
 router.get('/monitor', requireAuth, (req, res) => {
   res.render('monitor', { user: req.user, nonce: res.locals.nonce || '' });
 });

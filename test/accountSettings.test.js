@@ -283,7 +283,7 @@ test('POST /admin/api/users/:id/unbind-tg force unbinds TG regardless of cooldow
   }
 });
 
-test('panel.ejs renders Settings modal cleanly', async () => {
+test('panel.ejs links to standalone /settings page without modal', async () => {
   const html = await ejs.renderFile(path.join(__dirname, '..', 'views', 'panel.ejs'), {
     title: '节点面板',
     user: { id: 1, username: 'u', name: 'U', is_admin: 0, trust_level: 1 },
@@ -327,7 +327,50 @@ test('panel.ejs renders Settings modal cleanly', async () => {
     csrfToken: 'test-csrf',
     nonce: 'test-nonce',
   });
-  assert.match(html, /id="btn-open-settings"/);
-  assert.match(html, /id="account-settings-modal"/);
+  assert.match(html, /href="\/settings"/);
+  assert.match(html, /href="\/settings#tg"/);
+  assert.equal(html.includes('id="account-settings-modal"'), false);
+});
+
+test('GET /settings renders standalone settings.ejs cleanly', async (t) => {
+  t.mock.method(db, 'getUserById', () => ({
+    id: 1,
+    username: 'u',
+    name: 'U',
+    is_admin: 0,
+    trust_level: 1,
+  }));
+
+  const panelRoutePath = require.resolve('../src/routes/panel');
+  delete require.cache[panelRoutePath];
+  const panelRouter = require('../src/routes/panel');
+
+  const app = express();
+  app.set('view engine', 'ejs');
+  app.set('views', path.join(__dirname, '..', 'views'));
+  app.use((req, res, next) => {
+    req.user = { id: 1, username: 'u', name: 'U', is_admin: 0, trust_level: 1, is_blocked: 0 };
+    req.isAuthenticated = () => true;
+    req.session = { csrfToken: 'test-csrf' };
+    res.locals.csrfToken = 'test-csrf';
+    res.locals.nonce = 'test-nonce';
+    next();
+  });
+  app.use('/', panelRouter);
+
+  const { server, baseUrl } = await startServer(app);
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const res = await fetch(`${baseUrl}/settings`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /个人设置/);
+  assert.match(html, /id="profile"/);
+  assert.match(html, /id="tg"/);
+  assert.match(html, /id="traffic"/);
+  assert.match(html, /id="security"/);
   assert.match(html, /不记录也不展示任何 IP 地址/);
+  // OAuth user without password_hash must not render password input fields
+  assert.equal(html.includes('id="set-pw-form"'), false);
+  assert.match(html, /第三方联合登录/);
 });

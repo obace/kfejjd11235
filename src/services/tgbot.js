@@ -118,8 +118,8 @@ function normalizeNodeName(name) {
 function sendWelcome(msg, bound = !!getUserByTgId(getActorId(msg))) {
   const user = bound ? getUserByTgId(getActorId(msg)) : null;
   const base = bound
-    ? '🍑 欢迎来到大姨子的诱惑！\n\n每天来逛逛，签到领种子、农场收流量：\n📌 签到 — 每日领取农场种子\n🌾 农场 — 种下种子，成熟收获流量\n🎋 求签 — 每月一签，剩余流量最高翻倍（单月封顶额外获取 1 TB 流量）\n👤 我的 — 查看个人信息与流量\n🔗 订阅 — 获取你的订阅链接'
-    : '🍑 欢迎来到大姨子的诱惑！\n\n先完成账号绑定，即可开始签到领种子、农场种菜收流量、每月求签翻倍。';
+    ? '🍑 欢迎来到大姨子的诱惑！\n\n每天来逛逛，签到领种子、农场收流量：\n📌 签到 — 每日领取农场种子\n🌾 农场 — 种下种子，成熟收获流量\n🎋 求签 — 每月一签，直赠 300 / 500 / 1000 GB 流量\n👤 我的 — 查看个人信息与流量\n🔗 订阅 — 获取你的订阅链接'
+    : '🍑 欢迎来到大姨子的诱惑！\n\n先完成账号绑定，即可开始签到领种子、农场种菜收流量、每月求签领流量。';
   const hint = bound
     ? '\n\n💡 点击左下角菜单，或直接发送 /checkin、/farm、/fortune 开始～'
     : '\n\n💡 点击左下角菜单，或从面板点击 Telegram 图标完成绑定。';
@@ -713,7 +713,7 @@ function sendFarm(msg) {
     }));
 }
 
-// ===== 仙姑灵签：每月求签翻倍流量 =====
+// ===== 仙姑灵签：每月求签直赠流量 =====
 function handleFortune(msg) {
   const user = getUserByTgId(getActorId(msg));
   if (!user) return sendBindPrompt(msg);
@@ -738,7 +738,7 @@ function handleFortune(msg) {
 
   const footer = res.alreadyDrawn
     ? `\n\n⏳ 每月限求 1 次，下月 1 日 00:00 重置`
-    : `\n\n🎉 灵签流量已自动到账！下月 1 日可再次求签`;
+    : `\n\n🎉 灵签赠流已直接到账！下月 1 日可再次求签`;
 
   const text =
     `${header}\n\n` +
@@ -800,7 +800,7 @@ function init() {
       { command: 'start', description: '打开机器人菜单' },
       { command: 'checkin', description: '每日签到领种子' },
       { command: 'farm', description: '农场种菜收流量' },
-      { command: 'fortune', description: '每月求签加流量（单月封顶额外获取 1 TB 流量）' },
+      { command: 'fortune', description: '每月求签直领流量（300/500/1000 GB）' },
       { command: 'me', description: '查看个人信息' },
       { command: 'sub', description: '获取订阅链接' },
       { command: 'traffic', description: '近7天流量' },

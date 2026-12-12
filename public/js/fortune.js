@@ -84,12 +84,12 @@
     } else {
       statsEl.innerHTML =
         `<div class="s-row"><span>求签前剩余流量</span><b>${formatBytes(rec.beforeRemainingBytes)}</b></div>` +
-        `<div class="s-row bonus"><span>灵签额外流量 (${rec.rateLabel}${rec.capped ? ' · 已达单月额外 1 TB 上限' : ''})</span><b>+${formatBytes(rec.bonusBytes)}</b></div>` +
+        `<div class="s-row bonus"><span>灵签直赠流量 (${rec.levelName})</span><b>+${formatBytes(rec.bonusBytes)}</b></div>` +
         `<div class="s-row total"><span>求签后剩余流量</span><b>${formatBytes(rec.afterRemainingBytes)}</b></div>`;
     }
 
     document.getElementById('resNote').textContent = isJustDrawn
-      ? '🎉 灵签加持已生效！每月限求 1 次，下月 1 日 00:00 重置'
+      ? '🎉 灵签赠流已直接到账！每月限求 1 次，下月 1 日 00:00 重置'
       : `✨ 你在 ${rec.month} 月已求过签，每月 1 日 00:00 重置求签次数`;
   }
 

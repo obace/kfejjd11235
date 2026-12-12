@@ -1,65 +1,51 @@
-// 每月求签小游戏 —— 按当前剩余流量比例加成（单月封顶额外获取 1 TB 流量）
-// 上上签(10%): +100%(翻倍) | 上吉签(25%): +50% | 中吉签(40%): +25% | 小吉签(25%): +10%
+// 每月求签小游戏 —— 直接赠送固定流量（不按剩余流量翻倍）
+// 上上签(10%): +1000 GB | 上签(30%): +500 GB | 中签(60%): +300 GB
 const db = require('./database');
 const { today } = require('../utils/tgGame');
 
-const MAX_MONTHLY_BONUS_BYTES = 1099511627776; // 1 TB (1024^4 bytes)
+const GB = 1024 * 1024 * 1024;
 
 const TIERS = [
   {
     key: 'ss',
     levelName: '上上签',
     badge: '🏮 上上签',
-    rate: 1.0,
-    rateLabel: '+100%（翻倍）',
+    bonusGb: 1000,
+    rateLabel: '+1000 GB',
     weight: 10,
     color: '#f43f5e',
     poems: [
-      { title: '天降横财', text: '春风得意马蹄疾，流量翻倍不费力。\n今日仙姑赐洪福，秒开万里永不卡！' },
-      { title: '紫气东来', text: '金鳞岂是池中物，一朝风云化真龙。\n月华宝莲连夜开，剩余流量翻一番！' },
-      { title: '鸿运当头', text: '瑶池仙露落凡间，万水千山一线牵。\n上上吉签入手中，直接翻倍笑开颜！' },
+      { title: '千吉鸿运', text: '仙姑垂青降洪福，千吉直入玉壶中。\n一朝赐下千G量，纵横云海任逍遥！' },
+      { title: '瑶池天赐', text: '瑶池紫气漫重楼，金签一响解千愁。\n千G仙露倾囊赠，万水千山不卡顿！' },
+      { title: '九天揽月', text: '长风破浪正当时，红绸摇落上上枝。\n今日直赠一千G，畅行四海永无阻！' },
     ],
   },
   {
     key: 's',
-    levelName: '上吉签',
-    badge: '🌸 上吉签',
-    rate: 0.5,
-    rateLabel: '+50%',
-    weight: 25,
+    levelName: '上签',
+    badge: '🌸 上签',
+    bonusGb: 500,
+    rateLabel: '+500 GB',
+    weight: 30,
     color: '#fb923c',
     poems: [
-      { title: '桃花朵朵', text: '洞房花烛夜微凉，佳人浅笑意正长。\n仙气加持五成满，晚高峰里亦通畅！' },
-      { title: '乘风破浪', text: '长风破浪会有时，直挂云帆济沧海。\n凭此吉签增半数，纵横四海任尔行！' },
-      { title: '吉星高照', text: '明月清风伴君游，五成仙力入囊中。\n莫愁前路无流量，自有贵人暗相助！' },
+      { title: '五福临门', text: '春风十里桃花香，仙签轻落映红妆。\n诚心一拜五百G，追剧冲浪两相欢！' },
+      { title: '星河顺遂', text: '星汉灿烂照归途，五百仙源入宝库。\n晚峰如梭亦从容，快意清风伴君游！' },
+      { title: '贵人呈祥', text: '竹影摇风瑞气生，五百吉流随签成。\n本月自在畅心意，福泽绵延事事兴！' },
     ],
   },
   {
     key: 'a',
-    levelName: '中吉签',
-    badge: '🎋 中吉签',
-    rate: 0.25,
-    rateLabel: '+25%',
-    weight: 40,
+    levelName: '中签',
+    badge: '🎋 中签',
+    bonusGb: 300,
+    rateLabel: '+300 GB',
+    weight: 60,
     color: '#fbbf24',
     poems: [
-      { title: '顺风顺水', text: '竹外桃花三两枝，春江水暖鸭先知。\n吉签天成添四一，细水长流正当时！' },
-      { title: '步步高升', text: '山重水复疑无路，柳暗花明又一村。\n再添二成五仙气，日常冲浪稳如山！' },
-      { title: '清风徐来', text: '清风徐来水波兴，月满西楼夜色明。\n中吉之兆虽平淡，胜在长久与安宁！' },
-    ],
-  },
-  {
-    key: 'b',
-    levelName: '小吉签',
-    badge: '🍀 小吉签',
-    rate: 0.10,
-    rateLabel: '+10%',
-    weight: 25,
-    color: '#34d399',
-    poems: [
-      { title: '稳中向好', text: '不积跬步无千里，不积小流无江海。\n今日小吉添一成，勤种宝莲福自来！' },
-      { title: '细水长流', text: '平平淡淡才是真，一成加持亦暖心。\n下月再来摇签筒，定叫乾坤换新颜！' },
-      { title: '岁月静好', text: '闲看庭前花开花落，漫随天外云卷云舒。\n小吉入怀添一成，安稳顺遂度今朝！' },
+      { title: '三阳开泰', text: '云淡风轻日暖融，灵签初启喜相逢。\n三百好礼先入袋，细水长流正兴隆！' },
+      { title: '顺风万里', text: '松风竹露两相宜，三百甘霖润心田。\n月月相伴稳如山，从容漫步云端间！' },
+      { title: '平安喜乐', text: '花开时节又逢君，一纸中签意最真。\n稳稳加赠三百G，顺风顺水度今春！' },
     ],
   },
 ];
@@ -110,12 +96,11 @@ function pickRandomTier() {
 function formatRecord(row) {
   if (!row) return null;
   const tier = TIERS.find(t => t.key === row.tier_key) || TIERS[2];
-  const rawBonusBytes = row.before_remaining_bytes > 0
-    ? Math.round(row.before_remaining_bytes * row.rate)
-    : 0;
-  const capped = row.before_remaining_bytes > 0
-    && rawBonusBytes > MAX_MONTHLY_BONUS_BYTES
-    && row.bonus_bytes <= MAX_MONTHLY_BONUS_BYTES;
+  const bonusBytes = Number(row.bonus_bytes || 0);
+  const bonusGbNum = Math.round(bonusBytes / GB);
+  const rateLabel = row.before_remaining_bytes < 0
+    ? '无限流量尊享'
+    : (bonusGbNum > 0 ? `+${bonusGbNum} GB` : tier.rateLabel);
   return {
     month: row.month,
     tierKey: row.tier_key,
@@ -123,14 +108,13 @@ function formatRecord(row) {
     badge: tier.badge,
     color: tier.color,
     rate: row.rate,
-    rateLabel: `+${Math.round(row.rate * 100)}%${row.rate === 1 ? '（翻倍）' : ''}`,
+    rateLabel,
     title: row.title,
     poem: row.poem,
     beforeRemainingBytes: row.before_remaining_bytes,
-    bonusBytes: row.bonus_bytes,
-    maxBonusBytes: MAX_MONTHLY_BONUS_BYTES,
-    capped,
-    afterRemainingBytes: row.before_remaining_bytes < 0 ? -1 : row.before_remaining_bytes + row.bonus_bytes,
+    bonusBytes,
+    capped: false,
+    afterRemainingBytes: row.before_remaining_bytes < 0 ? -1 : row.before_remaining_bytes + bonusBytes,
     createdAt: row.created_at,
   };
 }
@@ -188,27 +172,17 @@ function drawFortune(user) {
 
   const freshUser = db.getUserById(user.id);
   const rem = getUserRemainingBytes(freshUser);
-  if (!rem.infinite && rem.remainingBytes <= 0) {
-    return {
-      ok: false,
-      zeroTraffic: true,
-      error: '你当前的剩余流量为 0，翻倍后仍为 0 哦！请先去农场种菜收获流量后再来求签，以免浪费本月机会～',
-    };
-  }
-
   const tier = pickRandomTier();
   const poemObj = tier.poems[Math.floor(Math.random() * tier.poems.length)];
   const beforeBytes = rem.infinite ? -1 : rem.remainingBytes;
-  const rawBonusBytes = rem.infinite ? 0 : Math.round(beforeBytes * tier.rate);
-  const bonusBytes = rem.infinite ? 0 : Math.min(rawBonusBytes, MAX_MONTHLY_BONUS_BYTES);
-  const isCapped = !rem.infinite && rawBonusBytes > MAX_MONTHLY_BONUS_BYTES;
+  const bonusBytes = rem.infinite ? 0 : tier.bonusGb * GB;
 
   const tx = db.getDb().transaction(() => {
     const ins = db.getDb().prepare(`
       INSERT OR IGNORE INTO tg_fortune_draws
         (user_id, month, tier_key, level_name, title, poem, rate, before_remaining_bytes, bonus_bytes)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(user.id, month, tier.key, tier.levelName, poemObj.title, poemObj.text, tier.rate, beforeBytes, bonusBytes);
+    `).run(user.id, month, tier.key, tier.levelName, poemObj.title, poemObj.text, 0, beforeBytes, bonusBytes);
 
     if (ins.changes === 0) {
       return null;
@@ -216,10 +190,19 @@ function drawFortune(user) {
 
     if (!rem.infinite && bonusBytes > 0) {
       db.getDb().prepare('UPDATE users SET traffic_limit = traffic_limit + ? WHERE id = ? AND traffic_limit >= 0').run(bonusBytes, user.id);
+      if (freshUser && freshUser.is_frozen && freshUser.freeze_reason === 'traffic_limit') {
+        try {
+          if (typeof db.isTrafficExceeded === 'function' && typeof db.unfreezeUser === 'function' && !db.isTrafficExceeded(user.id)) {
+            db.unfreezeUser(user.id);
+          }
+        } catch (_) {}
+      }
     }
 
-    const bonusGb = (bonusBytes / 1073741824).toFixed(2);
-    db.addAuditLog(user.id, 'fortune_draw', `${month} 求签【${tier.levelName}·${poemObj.title}】(+${Math.round(tier.rate * 100)}%) 获赠 ${bonusGb} GB${isCapped ? '（已达单月额外获赠 1 TB 封顶）' : ''}`, 'web_fortune');
+    const detailMsg = rem.infinite
+      ? `${month} 求签【${tier.levelName}·${poemObj.title}】无限流量尊享`
+      : `${month} 求签【${tier.levelName}·${poemObj.title}】直接获赠 ${tier.bonusGb} GB`;
+    db.addAuditLog(user.id, 'fortune_draw', detailMsg, 'web_fortune');
     return db.getDb().prepare('SELECT * FROM tg_fortune_draws WHERE user_id = ? AND month = ?').get(user.id, month);
   });
 
@@ -243,7 +226,7 @@ function drawFortune(user) {
 }
 
 module.exports = {
-  MAX_MONTHLY_BONUS_BYTES,
+  TIERS,
   getState,
   drawFortune,
   getGlobalStats,

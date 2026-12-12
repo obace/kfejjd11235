@@ -24,7 +24,7 @@ test('fortune service getGlobalStats / getState / drawFortune and redesigned for
   `);
   rawDb.prepare(`INSERT INTO users (id, username, telegram_id, traffic_limit, traffic_used) VALUES (1, 'alice', '1001', 10737418240, 0)`).run();
   rawDb.prepare(`INSERT INTO users (id, username, telegram_id, traffic_limit, traffic_used) VALUES (2, 'bob', '1002', 21474836480, 0)`).run();
-  rawDb.prepare(`INSERT INTO users (id, username, telegram_id, traffic_limit, traffic_used) VALUES (3, 'whale', '1003', 21990232555520, 0)`).run();
+  rawDb.prepare(`INSERT INTO users (id, username, telegram_id, traffic_limit, traffic_used) VALUES (3, 'zero_user', '1003', 0, 0)`).run();
 
   const dbPath = require.resolve('../src/services/database');
   const fortunePath = require.resolve('../src/services/fortune');
@@ -122,19 +122,26 @@ test('fortune service getGlobalStats / getState / drawFortune and redesigned for
   assert.equal(inlineScripts.length, 0, 'fortune.ejs must not contain inline <script> tags');
   assert.ok(!/\bonclick=/i.test(html), 'fortune.ejs must not contain inline onclick attributes');
 
-  // 5b. High-remaining user (20 TB) hits exact 1 TB monthly cap on any tier (>= 10% = 2 TB > 1 TB)
-  assert.equal(fortune.MAX_MONTHLY_BONUS_BYTES, 1099511627776);
-  const whale = rawDb.prepare('SELECT * FROM users WHERE id = 3').get();
-  const drawWhale = fortune.drawFortune(whale);
-  assert.equal(drawWhale.ok, true);
-  assert.equal(drawWhale.record.bonusBytes, 1099511627776);
-  assert.equal(drawWhale.record.capped, true);
-  assert.equal(drawWhale.record.afterRemainingBytes, 21990232555520 + 1099511627776);
-  const whaleAfterDb = rawDb.prepare('SELECT traffic_limit FROM users WHERE id = 3').get();
-  assert.equal(whaleAfterDb.traffic_limit, 21990232555520 + 1099511627776);
+  // 5b. Fixed GB tiers (+300 / +500 / +1000 GB) apply directly even when remaining traffic is 0
+  const GB = 1024 * 1024 * 1024;
+  const allowedBonus = new Set([300 * GB, 500 * GB, 1000 * GB]);
+  assert.ok(allowedBonus.has(draw1.record.bonusBytes));
+  assert.ok(allowedBonus.has(draw2.record.bonusBytes));
   assert.equal(draw1.record.capped, false);
-  assert.ok(auditLogs.some(a => a[0] === 3 && String(a[2]).includes('已达单月额外获赠 1 TB 封顶')));
-  assert.ok(html.includes('单月封顶额外获取 1 TB 流量'));
+
+  const zeroUser = rawDb.prepare('SELECT * FROM users WHERE id = 3').get();
+  const drawZero = fortune.drawFortune(zeroUser);
+  assert.equal(drawZero.ok, true);
+  assert.ok(allowedBonus.has(drawZero.record.bonusBytes));
+  assert.equal(drawZero.record.beforeRemainingBytes, 0);
+  assert.equal(drawZero.record.afterRemainingBytes, drawZero.record.bonusBytes);
+  const zeroAfterDb = rawDb.prepare('SELECT traffic_limit FROM users WHERE id = 3').get();
+  assert.equal(zeroAfterDb.traffic_limit, drawZero.record.bonusBytes);
+  assert.ok(auditLogs.some(a => a[0] === 3 && String(a[2]).includes('直接获赠')));
+  assert.ok(html.includes('直接赠送 1000 GB'));
+  assert.ok(html.includes('直接赠送 500 GB'));
+  assert.ok(html.includes('直接赠送 300 GB'));
+  assert.equal(html.includes('翻倍'), false);
 
   // 6. Fallback render without optional locals works cleanly
   const fallbackHtml = await ejs.renderFile(viewPath, {});
