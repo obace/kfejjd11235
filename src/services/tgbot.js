@@ -619,9 +619,14 @@ bot.onText(/\/start(?:\s+(.+))?/, (msg, match) => {
     // 深度链接绑定
     const token = param.slice(5);
     const tgId = String(msg.from.id);
-    const existing = getUserByTgId(tgId);
-    if (existing) return bot.sendMessage(msg.chat.id, `✅ 已绑定账号: ${existing.username}`, chatOptions(msg));
     const user = db.getDb().prepare('SELECT * FROM users WHERE tg_bind_token = ?').get(token);
+    const existing = getUserByTgId(tgId);
+    if (existing) {
+      if (user && existing.id !== user.id) {
+        return bot.sendMessage(msg.chat.id, `❌ 该 Telegram 已绑定其他账号（${existing.username}），请先在原账号解绑后再换绑`, chatOptions(msg));
+      }
+      return bot.sendMessage(msg.chat.id, `✅ 已绑定账号: ${existing.username}`, chatOptions(msg));
+    }
     if (!user) return bot.sendMessage(msg.chat.id, '❌ 无效的绑定令牌，请从面板重新获取', chatOptions(msg));
     if (user.telegram_id) return bot.sendMessage(msg.chat.id, '❌ 该账号已绑定其他 Telegram', chatOptions(msg));
     db.getDb().prepare('UPDATE users SET telegram_id = ?, tg_bind_token = NULL WHERE id = ?').run(tgId, user.id);
@@ -636,13 +641,18 @@ bot.onText(/\/start(?:\s+(.+))?/, (msg, match) => {
 bot.onText(/\/bind(?:\s+(.+))?/, (msg, match) => {
   if (!isPrivateChat(msg)) return;
   const tgId = String(msg.from.id);
-  const existing = getUserByTgId(tgId);
-  if (existing) return bot.sendMessage(msg.chat.id, `✅ 已绑定账号: ${existing.username}`, chatOptions(msg));
-
   const token = (match[1] || '').trim();
+  const user = token ? db.getDb().prepare('SELECT * FROM users WHERE tg_bind_token = ?').get(token) : null;
+  const existing = getUserByTgId(tgId);
+  if (existing) {
+    if (user && existing.id !== user.id) {
+      return bot.sendMessage(msg.chat.id, `❌ 该 Telegram 已绑定其他账号（${existing.username}），请先在原账号解绑后再换绑`, chatOptions(msg));
+    }
+    return bot.sendMessage(msg.chat.id, `✅ 已绑定账号: ${existing.username}`, chatOptions(msg));
+  }
+
   if (!token) return sendBindPrompt(msg);
 
-  const user = db.getDb().prepare('SELECT * FROM users WHERE tg_bind_token = ?').get(token);
   if (!user) return bot.sendMessage(msg.chat.id, '❌ 无效的绑定令牌', chatOptions(msg));
   if (user.telegram_id) return bot.sendMessage(msg.chat.id, '❌ 该账号已绑定其他 Telegram', chatOptions(msg));
 

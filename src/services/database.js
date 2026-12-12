@@ -145,6 +145,7 @@ function initTables() {
       action TEXT NOT NULL,
       detail TEXT,
       ip TEXT,
+      ua TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id)
     );
@@ -470,6 +471,7 @@ module.exports = {
   resetSubToken: callWithDb((...a) => userRepo.resetSubToken(...a)),
   setUserExpiry: callWithDb((...a) => userRepo.setUserExpiry(...a)),
   autoFreezeExpiredUsers: callWithDb((...a) => userRepo.autoFreezeExpiredUsers(...a)),
+  unbindTelegram: callWithDb((...a) => userRepo.unbindTelegram(...a)),
   // 节点
   getAllNodes: callWithDb((...a) => nodeRepo.getAllNodes(...a)),
   getNodeById: callWithDb((...a) => nodeRepo.getNodeById(...a)),
@@ -501,6 +503,7 @@ module.exports = {
   // 设置 & 审计 & 白名单
   addAuditLog: callWithDb((...a) => settingsRepo.addAuditLog(...a)),
   getAuditLogs: callWithDb((...a) => settingsRepo.getAuditLogs(...a)),
+  getUserSecurityLogs: callWithDb((...a) => settingsRepo.getUserSecurityLogs(...a)),
   clearAuditLogs: callWithDb((...a) => settingsRepo.clearAuditLogs(...a)),
   getSetting: callWithDb((...a) => settingsRepo.getSetting(...a)),
   setSetting: callWithDb((...a) => settingsRepo.setSetting(...a)),

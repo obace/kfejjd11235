@@ -293,6 +293,14 @@ function runMigrations(db) {
       }
     }
   } catch (err) { logger.debug({ err }, '初始化 identity_gift_ledger 失败'); }
+
+  // audit_log.ua 列迁移（记录用户登录/安全操作的浏览器 UA）
+  try {
+    const auditCols = db.prepare('PRAGMA table_info(audit_log)').all().map(c => c.name);
+    if (!auditCols.includes('ua')) {
+      db.exec("ALTER TABLE audit_log ADD COLUMN ua TEXT DEFAULT ''");
+    }
+  } catch (err) { logger.debug({ err }, 'audit_log.ua 迁移跳过'); }
 }
 
 module.exports = { runMigrations };

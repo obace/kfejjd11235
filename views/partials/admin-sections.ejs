@@ -730,7 +730,7 @@
       <h3 class="text-white text-sm font-medium">🎟️ 邀请码兑换设置</h3>
       <span class="text-[11px] text-gray-500">今日兑换 <span class="text-emerald-400"><%= inviteAdminSummary?.todayCount || 0 %></span> 个 · 当前有效 <span class="text-cyan-400"><%= inviteAdminSummary?.activeCount || 0 %></span> 个 · 已注册 <span class="text-rose-400"><%= inviteAdminSummary?.usedCount || 0 %></span> 人</span>
     </div>
-    <p class="text-gray-600 text-xs mb-3">设置用户消耗多少 GB 可用流量兑换 1 个邀请码；每人每天限兑换 1 个（7 天有效），邀请人无奖励，被邀请人邮箱注册赠 30 GB 流量（仍需遵循绑定 TG 规则）</p>
+    <p class="text-gray-600 text-xs mb-3">设置用户消耗多少 GB 可用流量兑换 1 个邀请码；每人每天限兑换 1 个（7 天有效），邀请码仅用于邮箱注册入场，双方无额外邀请赠流（新用户仍需遵循绑定 TG 规则）</p>
     <div class="flex flex-wrap items-center gap-2">
       <input type="number" id="invite-code-price-gb" value="<%= inviteCodePriceGb %>" min="0.1" max="100000" step="any" class="flex-1 min-w-[140px] bg-black/30 text-white px-4 py-2 rounded-xl border border-white/10 text-sm [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none">
       <span class="text-gray-500 text-sm">GB / 个</span>
@@ -1923,6 +1923,7 @@
             <tr class="border-b border-white/5"><td class="py-2 text-gray-500 w-20">ID</td><td class="py-2">${i.id}</td><td class="py-2 text-gray-500 w-20">状态</td><td class="py-2">${status}</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 text-gray-500">注册</td><td class="py-2 text-gray-400">${i.created_at_display||'-'}</td><td class="py-2 text-gray-500">活跃</td><td class="py-2 text-gray-400">${i.last_login_display||'-'}</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 text-gray-500">邀请人</td><td class="py-2 text-gray-300" colspan="3">${invitedBy}</td></tr>
+            <tr class="border-b border-white/5"><td class="py-2 text-gray-500">Telegram</td><td class="py-2 text-gray-300" colspan="3" id="detail-tg-cell">${i.telegram_id ? ('已绑定 (' + esc(i.telegram_id) + ') <button type="button" id="btn-admin-unbind-tg" class="ml-2 text-xs text-rose-400 hover:underline">解绑 TG</button>') : '<span class="text-gray-500">未绑定</span>'}</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 text-gray-500">今日流量</td><td class="py-2">↑${fmtB(d.todayTraffic?.up)} ↓${fmtB(d.todayTraffic?.down)}</td><td class="py-2 text-gray-500">累计流量</td><td class="py-2">↑${fmtB(d.totalTraffic?.up)} ↓${fmtB(d.totalTraffic?.down)}</td></tr>
             <tr class="border-b border-white/5"><td class="py-2 text-gray-500">限额</td><td class="py-2">${i.traffic_limit < 0 ? '∞' : fmtB(i.traffic_limit)}</td><td class="py-2 text-gray-500">到期</td><td class="py-2 text-gray-400">${i.expires_at_display||'永不过期'}</td></tr>
           </tbody>
@@ -1935,6 +1936,32 @@
           <details class="glass rounded-xl"><summary class="px-3 py-2 text-xs text-gray-400 cursor-pointer hover:text-white">⚠️ 风险事件</summary><div class="px-3 pb-2">${riskInfo}</div></details>
         </div>
       `;
+      const unbindBtn = document.getElementById('btn-admin-unbind-tg');
+      if (unbindBtn) {
+        unbindBtn.addEventListener('click', async () => {
+          if (!confirm('确认强制解绑该用户的 Telegram？解绑后用户可用新 TG 账号重新绑定（不重复发放礼包）。')) return;
+          unbindBtn.disabled = true;
+          try {
+            const ur = await fetch('/admin/api/users/' + i.id + '/unbind-tg', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
+              body: '{}'
+            });
+            const ud = await ur.json().catch(() => ({}));
+            if (ur.ok && ud.ok) {
+              const cell = document.getElementById('detail-tg-cell');
+              if (cell) cell.innerHTML = '<span class="text-gray-500">已解绑</span>';
+              if (typeof showToast === 'function') showToast('✅ 已解绑该用户的 Telegram');
+            } else {
+              unbindBtn.disabled = false;
+              alert(ud.error || '解绑失败');
+            }
+          } catch (_) {
+            unbindBtn.disabled = false;
+            alert('网络错误，请重试');
+          }
+        });
+      }
     } catch(e) {
       body.innerHTML = '<p class="text-red-400 text-sm text-center">加载失败</p>';
     }

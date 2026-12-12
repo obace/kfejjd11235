@@ -256,7 +256,7 @@ async function handleNodeLocCallback(req, res) {
       if (err) return res.redirect('/auth/login?error=' + encodeURIComponent('登录失败'));
       const loginIP = getClientIp(req);
       db.getDb().prepare("UPDATE users SET last_login = datetime('now') WHERE id = ?").run(user.id);
-      db.addAuditLog(user.id, 'login_nodeloc', `用户 ${user.username} 使用 NodeLoc 登录`, loginIP);
+      db.addAuditLog(user.id, 'login_nodeloc', `用户 ${user.username} 使用 NodeLoc 登录`, loginIP, req.get('user-agent') || '');
       tryAutoUnfreezeOnLogin(user, loginIP, 'NodeLoc 登录自动解冻');
       return res.redirect('/');
     });
@@ -549,7 +549,7 @@ router.post('/email-register', emailRegisterLimiter, csrfProtection, async (req,
       if (err) {
         return res.redirect('/auth/login?message=' + encodeURIComponent('注册成功，请登录'));
       }
-      db.addAuditLog(newUser.id, 'login_email', `用户 ${newUser.username} 邮箱登录`, getClientIp(req));
+      db.addAuditLog(newUser.id, 'login_email', `用户 ${newUser.username} 邮箱登录`, getClientIp(req), req.get('user-agent') || '');
       return res.redirect('/');
     });
   } catch (err) {
@@ -642,7 +642,7 @@ router.post('/forgot-reset', emailLoginLimiter, csrfProtection, (req, res) => {
   const passwordHash = hashPassword(password);
   db.getDb().prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, user.id);
   forgotCodes.delete(email);
-  db.addAuditLog(user.id, 'password_reset', `用户 ${user.username} 通过邮箱重置密码`, getClientIp(req));
+  db.addAuditLog(user.id, 'password_reset', `用户 ${user.username} 通过邮箱重置密码`, getClientIp(req), req.get('user-agent') || '');
   res.json({ ok: true });
 });
 
@@ -723,7 +723,7 @@ router.post('/email-login', emailLoginLimiter, csrfProtection, (req, res) => {
     }
     const loginIP = getClientIp(req);
     db.getDb().prepare("UPDATE users SET last_login = datetime('now') WHERE id = ?").run(user.id);
-    db.addAuditLog(user.id, 'login_email', `用户 ${user.username} 邮箱登录`, loginIP);
+    db.addAuditLog(user.id, 'login_email', `用户 ${user.username} 邮箱登录`, loginIP, req.get('user-agent') || '');
     tryAutoUnfreezeOnLogin(user, loginIP, '登录自动解冻');
     return res.redirect('/');
   });
@@ -832,7 +832,7 @@ router.post('/temp-login', tempLoginLimiter, (req, res) => {
 
   req.logIn(user, (err) => {
     if (err) return res.status(500).send('登录失败');
-    db.addAuditLog(user.id, 'temp_login', `临时通道登录 ${user.username}`, loginIP);
+    db.addAuditLog(user.id, 'temp_login', `临时通道登录 ${user.username}`, loginIP, req.get('user-agent') || '');
     res.redirect('/admin');
   });
 });

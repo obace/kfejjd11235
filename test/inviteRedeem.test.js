@@ -130,7 +130,7 @@ test('inviteRepo deducts configured GB traffic, enforces daily 1 per Beijing day
   assert.equal(admin1.costBytes, 0);
 });
 
-test('createInvitedEmailUser grants 30GB to invitee, nothing to inviter, and preserves TG bind gift eligibility', () => {
+test('createInvitedEmailUser acts as entry ticket with standard 1GB trial, no extra invite gift, and preserves TG bind gift', () => {
   const d = createMemorySchema();
   const settings = {
     default_traffic_limit: String(100 * GB),
@@ -138,7 +138,7 @@ test('createInvitedEmailUser grants 30GB to invitee, nothing to inviter, and pre
   };
 
   d.prepare(`INSERT INTO users (id, username, email, sub_token, trust_level, traffic_limit) VALUES (1, 'inviter', 'inv@example.com', 'tok1', 1, ?)`).run(50 * GB);
-  d.prepare(`INSERT INTO invite_codes (inviter_user_id, code, expires_at) VALUES (1, 'REDEEM30', '9999-12-31 23:59:59')`).run();
+  d.prepare(`INSERT INTO invite_codes (inviter_user_id, code, expires_at) VALUES (1, 'ENTRY001', '9999-12-31 23:59:59')`).run();
 
   userRepo.init({
     getDb: () => d,
@@ -152,12 +152,12 @@ test('createInvitedEmailUser grants 30GB to invitee, nothing to inviter, and pre
     email: 'invitee1@example.com',
     passwordHash: 'hashed-pw',
     displayName: 'Invitee One',
-    inviteCode: 'redeem30',
+    inviteCode: 'entry001',
     ip: '127.0.0.1',
   });
 
-  // Invitee gets 30GB initial traffic and stays unbound to TG
-  assert.equal(invitee.traffic_limit, 30 * GB);
+  // Invitee gets only standard 1GB trial traffic (no extra 30GB bonus) and stays unbound to TG
+  assert.equal(invitee.traffic_limit, 1 * GB);
   assert.equal(invitee.is_frozen, 0);
   assert.equal(invitee.telegram_id, null);
 
@@ -166,18 +166,18 @@ test('createInvitedEmailUser grants 30GB to invitee, nothing to inviter, and pre
   assert.equal(inviterAfter.traffic_limit, 50 * GB);
 
   // Invite code is marked used
-  const codeRow = d.prepare("SELECT * FROM invite_codes WHERE code = 'REDEEM30'").get();
+  const codeRow = d.prepare("SELECT * FROM invite_codes WHERE code = 'ENTRY001'").get();
   assert.ok(codeRow.used_at);
   assert.equal(codeRow.used_by_user_id, invitee.id);
 
-  // Invitee still complies with TG bind gift rule later
+  // Invitee still complies with TG bind gift rule later (receives standard 100GB bind gift)
   const ledger = d.prepare("SELECT * FROM identity_gift_ledger WHERE identifier_val = 'email:invitee1@example.com'").get();
   assert.equal(ledger.tg_gift_granted, 0);
   d.prepare("UPDATE users SET telegram_id = '999888' WHERE id = ?").run(invitee.id);
   const tgGift = userRepo.grantTgBindGift(invitee.id);
   assert.equal(tgGift.granted, true);
   assert.equal(tgGift.bytes, 100 * GB);
-  assert.equal(d.prepare('SELECT traffic_limit FROM users WHERE id = ?').get(invitee.id).traffic_limit, 130 * GB);
+  assert.equal(d.prepare('SELECT traffic_limit FROM users WHERE id = ?').get(invitee.id).traffic_limit, 101 * GB);
 });
 
 test('admin settings endpoints toggle invite_registration_enabled and validate invite_code_price_gb', async () => {

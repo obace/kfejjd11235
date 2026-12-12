@@ -5,8 +5,8 @@ const { formatBytes } = require('../utils/formatBytes');
 const { requireAuth } = require('../middleware/auth');
 const { csrfProtection } = require('../middleware/csrf');
 const logger = require('../services/logger');
-const { toSqlUtc } = require('../utils/time');
-const { formatDateTimeInTimeZone } = require('../utils/time');
+const { toSqlUtc, dateKeyDaysAgo, formatDateTimeInTimeZone } = require('../utils/time');
+const { hashPassword, verifyPassword } = require('../utils/password');
 const {
   getUserNodeUuidMap,
   buildSubUrl,
@@ -188,11 +188,231 @@ router.get('/', requireAuth, (req, res) => {
   });
 });
 
+const SUB_RESET_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const TG_UNBIND_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+
+const SECURITY_ACTION_LABELS = {
+  login_email: '邮箱登录',
+  login_nodeloc: 'NodeLoc 登录',
+  temp_login: '临时通道登录',
+  password_change: '修改密码',
+  password_reset: '重置密码',
+  tg_bind: '绑定 Telegram',
+  tg_unbind: '解绑 / 换绑 TG',
+  sub_self_reset: '重置订阅与节点 UUID',
+  profile_update: '修改个人昵称',
+};
+
+function getAuditCooldownStatus(userId, action, windowMs) {
+  try {
+    const last = db.getDb().prepare('SELECT created_at FROM audit_log WHERE user_id = ? AND action = ? ORDER BY id DESC LIMIT 1').get(userId, action);
+    if (last && last.created_at) {
+      const lastMs = Date.parse(String(last.created_at).replace(' ', 'T') + 'Z');
+      const elapsed = Date.now() - lastMs;
+      if (Number.isFinite(lastMs) && elapsed >= 0 && elapsed < windowMs) {
+        return {
+          remainingMs: windowMs - elapsed,
+          nextAllowedAt: new Date(lastMs + windowMs),
+        };
+      }
+    }
+  } catch (_) { /* 审计查询失败不阻断 */ }
+  return { remainingMs: 0, nextAllowedAt: null };
+}
+
+function formatRemainingWait(ms) {
+  const totalHours = Math.max(1, Math.ceil(ms / 3600000));
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  if (days > 0 && hours > 0) return `${days} 天 ${hours} 小时`;
+  if (days > 0) return `${days} 天`;
+  return `${hours} 小时`;
+}
+
+function summarizeUserAgent(rawUa) {
+  const ua = String(rawUa || '').trim();
+  if (!ua) return '未记录浏览器标识';
+  let os = '未知系统';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let browser = '浏览器';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
+  else if (/Chrome\/|CriOS\//i.test(ua) && !/Edg\//i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\/|FxiOS\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome\/|CriOS\//i.test(ua)) browser = 'Safari';
+  else if (/MicroMessenger/i.test(ua)) browser = '微信内置浏览器';
+  else if (/Telegram/i.test(ua)) browser = 'Telegram';
+  else if (/curl|wget|node/i.test(ua)) browser = '脚本客户端';
+
+  return `${browser} · ${os}`;
+}
+
+function buildUser7DayTraffic(userId) {
+  const rows = db.getUserTrafficDailyAgg(userId, 7) || [];
+  const map = new Map(rows.map((r) => [r.date, r]));
+  const result = [];
+  for (let i = 6; i >= 0; i--) {
+    const date = dateKeyDaysAgo(i, 'Asia/Shanghai');
+    const row = map.get(date);
+    const up = Number(row?.total_up || 0);
+    const down = Number(row?.total_down || 0);
+    result.push({
+      date,
+      label: date.slice(5),
+      up,
+      down,
+      total: up + down,
+    });
+  }
+  return result;
+}
+
+router.get('/api/account/overview', requireAuth, (req, res) => {
+  const user = db.getUserById(req.user.id);
+  if (!user) return res.status(404).json({ ok: false, error: '用户不存在' });
+
+  const grp = getGroup(user.trust_level);
+  const traffic = db.getUserTraffic(user.id) || { total_up: 0, total_down: 0, free_bytes: 0, billed_total: 0 };
+  const used = Number(traffic.total_up || 0) + Number(traffic.total_down || 0);
+  const billed = traffic.billed_total != null ? Number(traffic.billed_total) : used;
+  const limit = Number(user.traffic_limit ?? -1);
+  const remaining = limit < 0 ? -1 : Math.max(0, limit - billed);
+  const daily7 = buildUser7DayTraffic(user.id);
+
+  const tgCooldown = getAuditCooldownStatus(user.id, 'tg_unbind', TG_UNBIND_COOLDOWN_MS);
+  const subCooldown = getAuditCooldownStatus(user.id, 'sub_self_reset', SUB_RESET_INTERVAL_MS);
+
+  const rawLogs = typeof db.getUserSecurityLogs === 'function' ? db.getUserSecurityLogs(user.id, 12) : [];
+  const securityLogs = rawLogs.map((r) => {
+    const rawUa = String(r.ua || '').trim().slice(0, 160);
+    return {
+      timeDisplay: formatDateTimeInTimeZone(r.created_at, 'Asia/Shanghai', true),
+      action: r.action,
+      actionLabel: SECURITY_ACTION_LABELS[r.action] || r.action || '安全操作',
+      browserLabel: summarizeUserAgent(rawUa),
+      ua: rawUa,
+    };
+  });
+
+  return res.json({
+    ok: true,
+    profile: {
+      username: user.username,
+      name: user.name || user.username,
+      email: user.email || '',
+      authType: user.auth_type || 'email',
+      groupName: grp.name,
+      groupBadge: grp.badge || '',
+      hasPassword: Boolean(user.password_hash),
+      createdAtDisplay: formatDateTimeInTimeZone(user.created_at, 'Asia/Shanghai'),
+      expiresAtDisplay: user.expires_at ? formatDateTimeInTimeZone(user.expires_at, 'Asia/Shanghai') : '永不过期',
+    },
+    tg: {
+      bound: Boolean(user.telegram_id),
+      telegramId: user.telegram_id ? String(user.telegram_id) : '',
+      botEnabled: Boolean(process.env.TG_BOT_TOKEN),
+      unbindRemainingMs: tgCooldown.remainingMs,
+      nextUnbindAtDisplay: tgCooldown.nextAllowedAt ? formatDateTimeInTimeZone(tgCooldown.nextAllowedAt, 'Asia/Shanghai', true) : '',
+    },
+    subReset: {
+      remainingMs: subCooldown.remainingMs,
+      nextResetAtDisplay: subCooldown.nextAllowedAt ? formatDateTimeInTimeZone(subCooldown.nextAllowedAt, 'Asia/Shanghai', true) : '',
+    },
+    traffic: {
+      summary: {
+        up: Number(traffic.total_up || 0),
+        down: Number(traffic.total_down || 0),
+        used,
+        billed,
+        free: Number(traffic.free_bytes || 0),
+        limit,
+        remaining,
+      },
+      daily7,
+    },
+    securityLogs,
+  });
+});
+
+router.post('/api/account/profile', requireAuth, csrfProtection, (req, res) => {
+  const user = db.getUserById(req.user.id);
+  if (!user) return res.status(404).json({ ok: false, error: '用户不存在' });
+  const name = String(req.body?.name || '').replace(/[\r\n\t]/g, ' ').trim();
+  if (!name || name.length > 32) {
+    return res.status(400).json({ ok: false, error: '昵称长度需为 1 ~ 32 个字符' });
+  }
+  db.getDb().prepare('UPDATE users SET name = ? WHERE id = ?').run(name, user.id);
+  db.addAuditLog(user.id, 'profile_update', `修改昵称: ${name}`, req.clientIp || req.ip, req.get('user-agent') || '');
+  return res.json({ ok: true, name });
+});
+
+router.post('/api/account/change-password', requireAuth, csrfProtection, (req, res) => {
+  const user = db.getUserById(req.user.id);
+  if (!user) return res.status(404).json({ ok: false, error: '用户不存在' });
+  if (!user.password_hash) {
+    return res.status(400).json({ ok: false, error: '当前账号为第三方联合登录，无需在此修改密码' });
+  }
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '');
+  const confirmPassword = String(req.body?.confirmPassword || '');
+
+  if (!currentPassword) return res.status(400).json({ ok: false, error: '请输入当前密码' });
+  if (currentPassword.length > 128) return res.status(400).json({ ok: false, error: '当前密码错误' });
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    return res.status(400).json({ ok: false, error: '新密码长度需为 8 ~ 128 位' });
+  }
+  if (newPassword !== confirmPassword) {
+    return res.status(400).json({ ok: false, error: '两次输入的新密码不一致' });
+  }
+  if (!verifyPassword(currentPassword, user.password_hash)) {
+    return res.status(400).json({ ok: false, error: '当前密码错误' });
+  }
+  if (currentPassword === newPassword) {
+    return res.status(400).json({ ok: false, error: '新密码不能与当前密码相同' });
+  }
+
+  const nextHash = hashPassword(newPassword);
+  db.getDb().prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(nextHash, user.id);
+  db.addAuditLog(user.id, 'password_change', `用户 ${user.username} 自助修改密码`, req.clientIp || req.ip, req.get('user-agent') || '');
+  return res.json({ ok: true });
+});
+
 router.post('/api/tg-unbind', requireAuth, csrfProtection, (req, res) => {
   const user = db.getUserById(req.user.id);
   if (!user || !user.telegram_id) return res.json({ ok: false, error: '当前未绑定 Telegram' });
+
+  const cooldown = getAuditCooldownStatus(user.id, 'tg_unbind', TG_UNBIND_COOLDOWN_MS);
+  if (cooldown.remainingMs > 0) {
+    return res.json({
+      ok: false,
+      error: `每 7 天仅限自助换绑 1 次，还需等待 ${formatRemainingWait(cooldown.remainingMs)}`,
+      remainingMs: cooldown.remainingMs,
+      nextAllowedAt: formatDateTimeInTimeZone(cooldown.nextAllowedAt, 'Asia/Shanghai', true),
+    });
+  }
+
   db.unbindTelegram(user.id);
-  res.json({ ok: true });
+  db.addAuditLog(user.id, 'tg_unbind', '用户自助解绑/换绑 Telegram', req.clientIp || req.ip, req.get('user-agent') || '');
+
+  let url = '';
+  let command = '';
+  try {
+    const { generateBindToken, getBotUsername } = require('../services/tgbot');
+    const botUsername = getBotUsername();
+    if (botUsername) {
+      const token = generateBindToken(user.id);
+      url = `https://t.me/${botUsername}?start=bind_${token}`;
+      command = `/bind ${token}`;
+    }
+  } catch (_) {}
+
+  return res.json({ ok: true, url, command });
 });
 
 router.post('/api/tg-bind-token', requireAuth, csrfProtection, (req, res) => {
@@ -204,31 +424,23 @@ router.post('/api/tg-bind-token', requireAuth, csrfProtection, (req, res) => {
 });
 
 // 用户主动重置订阅链接 + 节点 UUID（自助换线，防滥用：每 24 小时限一次，基于审计日志持久判断）
-const SUB_RESET_INTERVAL_MS = 24 * 60 * 60 * 1000;
 router.post('/api/reset-subscription', requireAuth, csrfProtection, (req, res) => {
   const userId = req.user.id;
   const user = db.getUserById(userId);
   if (!user) return res.json({ ok: false, error: '用户不存在' });
 
-  // 持久冷却：查最近一次用户主动重置的审计记录
-  try {
-    const last = db.getDb().prepare("SELECT created_at FROM audit_log WHERE user_id = ? AND action = 'sub_self_reset' ORDER BY id DESC LIMIT 1").get(userId);
-    if (last && last.created_at) {
-      const lastMs = Date.parse(String(last.created_at).replace(' ', 'T') + 'Z');
-      const elapsed = Date.now() - lastMs;
-      if (Number.isFinite(lastMs) && elapsed >= 0 && elapsed < SUB_RESET_INTERVAL_MS) {
-        const waitH = Math.ceil((SUB_RESET_INTERVAL_MS - elapsed) / 3600000);
-        return res.json({ ok: false, error: `每天只能重置一次，请约 ${waitH} 小时后再试` });
-      }
-    }
-  } catch (_) { /* 审计查询失败不阻断 */ }
+  const cooldown = getAuditCooldownStatus(userId, 'sub_self_reset', SUB_RESET_INTERVAL_MS);
+  if (cooldown.remainingMs > 0) {
+    const waitH = Math.ceil(cooldown.remainingMs / 3600000);
+    return res.json({ ok: false, error: `每天只能重置一次，请约 ${waitH} 小时后再试` });
+  }
 
   const clientIp = req.clientIp || req.ip;
   try {
     const newToken = db.resetSubToken(userId);
     const rotated = db.rotateUserAllNodeUuids(userId);
     try { db.clearSubAccessWindow(userId, 24); } catch (_) {}
-    db.addAuditLog(userId, 'sub_self_reset', `用户主动重置订阅+UUID: ${user.username} new=${String(newToken).slice(0, 8)} uuid=${rotated} ip=${clientIp}`, clientIp);
+    db.addAuditLog(userId, 'sub_self_reset', `用户主动重置订阅+UUID: ${user.username} new=${String(newToken).slice(0, 8)} uuid=${rotated}`, clientIp, req.get('user-agent') || '');
     // 立即推送全节点配置，使旧 UUID 失效、新 UUID 生效（与系统自动重置一致）
     try { emitSyncAll(); } catch (_) {}
     return res.json({ ok: true, rotated });

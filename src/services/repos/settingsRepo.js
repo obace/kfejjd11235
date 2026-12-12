@@ -6,8 +6,50 @@ function init(deps) {
   _getDb = deps.getDb;
 }
 
-function addAuditLog(userId, action, detail, ip) {
-  _getDb().prepare("INSERT INTO audit_log (user_id, action, detail, ip, created_at) VALUES (?, ?, ?, ?, datetime('now'))").run(userId, action, detail, ip);
+function hasAuditUaColumn(d) {
+  try {
+    const cols = d.prepare('PRAGMA table_info(audit_log)').all();
+    return cols.some((c) => c.name === 'ua');
+  } catch (_) {
+    return false;
+  }
+}
+
+function addAuditLog(userId, action, detail, ip, ua = '') {
+  const d = _getDb();
+  const safeUa = String(ua || '').trim().slice(0, 256);
+  if (hasAuditUaColumn(d)) {
+    d.prepare("INSERT INTO audit_log (user_id, action, detail, ip, ua, created_at) VALUES (?, ?, ?, ?, ?, datetime('now'))").run(userId, action, detail, ip, safeUa);
+    return;
+  }
+  d.prepare("INSERT INTO audit_log (user_id, action, detail, ip, created_at) VALUES (?, ?, ?, ?, datetime('now'))").run(userId, action, detail, ip);
+}
+
+const USER_SECURITY_ACTIONS = [
+  'login_email',
+  'login_nodeloc',
+  'temp_login',
+  'password_change',
+  'password_reset',
+  'tg_bind',
+  'tg_unbind',
+  'sub_self_reset',
+  'profile_update',
+];
+
+function getUserSecurityLogs(userId, limit = 10) {
+  const d = _getDb();
+  const safeLimit = Math.max(1, Math.min(30, parseInt(limit, 10) || 10));
+  const placeholders = USER_SECURITY_ACTIONS.map(() => '?').join(', ');
+  const uaSelect = hasAuditUaColumn(d) ? "COALESCE(ua, '') AS ua" : "'' AS ua";
+  return d.prepare(`
+    SELECT id, action, detail, ${uaSelect}, created_at
+    FROM audit_log
+    WHERE user_id = ?
+      AND action IN (${placeholders})
+    ORDER BY id DESC
+    LIMIT ?
+  `).all(userId, ...USER_SECURITY_ACTIONS, safeLimit);
 }
 
 function escapeLikePattern(s) {
@@ -82,6 +124,6 @@ function setSetting(key, value) {
 
 module.exports = {
   init,
-  addAuditLog, getAuditLogs, clearAuditLogs,
+  addAuditLog, getAuditLogs, getUserSecurityLogs, clearAuditLogs,
   getSetting, setSetting,
 };

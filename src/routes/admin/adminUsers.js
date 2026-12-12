@@ -191,6 +191,19 @@ router.post('/users/:id/set-group', (req, res) => {
   res.json({ ok: true });
 });
 
+router.post('/users/:id/unbind-tg', (req, res) => {
+  const id = parseIntId(req.params.id);
+  if (!id) return res.status(400).json({ error: '参数错误' });
+  const user = db.getUserById(id);
+  if (!user) return res.status(404).json({ error: '用户不存在' });
+  if (!user.telegram_id) return res.status(400).json({ error: '该用户当前未绑定 Telegram' });
+
+  const oldTgId = String(user.telegram_id);
+  db.unbindTelegram(user.id);
+  db.addAuditLog(req.user.id, 'admin_tg_unbind', `管理员解绑 ${user.username} 的 TG (${oldTgId})`, req.clientIp || req.ip);
+  return res.json({ ok: true });
+});
+
 // 用户综合详情（流量排行点击查看）
 router.get('/users/:id/detail', (req, res) => {
   const id = parseIntId(req.params.id);
@@ -206,6 +219,7 @@ router.get('/users/:id/detail', (req, res) => {
     is_blocked: user.is_blocked, is_frozen: user.is_frozen,
     last_login: user.last_login, created_at: user.created_at,
     expires_at: user.expires_at, traffic_limit: user.traffic_limit,
+    telegram_id: user.telegram_id ? String(user.telegram_id) : '',
     sub_token: undefined,
     last_login_display: formatDateTimeInTimeZone(user.last_login, 'Asia/Shanghai'),
     created_at_display: formatDateTimeInTimeZone(user.created_at, 'Asia/Shanghai'),
