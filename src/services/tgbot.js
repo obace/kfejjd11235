@@ -118,8 +118,8 @@ function normalizeNodeName(name) {
 function sendWelcome(msg, bound = !!getUserByTgId(getActorId(msg))) {
   const user = bound ? getUserByTgId(getActorId(msg)) : null;
   const base = bound
-    ? '🍑 欢迎来到大姨子的诱惑！\n\n每天来逛逛，签到领种子、农场收流量：\n📌 签到 — 每日领取农场种子\n🌾 农场 — 种下种子，成熟收获流量\n🎋 求签 — 每月一签，直赠 300 / 500 / 1000 GB 流量\n👤 我的 — 查看个人信息与流量\n🔗 订阅 — 获取你的订阅链接'
-    : '🍑 欢迎来到大姨子的诱惑！\n\n先完成账号绑定，即可开始签到领种子、农场种菜收流量、每月求签领流量。';
+    ? '🍑 欢迎来到小姨子的诱惑！\n\n每天来逛逛，签到领种子、农场收流量：\n📌 签到 — 每日领取农场种子\n🌾 农场 — 种下种子，成熟收获流量\n🎋 求签 — 上月签到满 15 次解锁，直赠 300 / 500 / 1000 GB 流量\n👤 我的 — 查看个人信息与流量\n🔗 订阅 — 获取你的订阅链接'
+    : '🍑 欢迎来到小姨子的诱惑！\n\n先完成账号绑定，即可开始签到领种子、农场种菜收流量、每月求签领流量。';
   const hint = bound
     ? '\n\n💡 点击左下角菜单，或直接发送 /checkin、/farm、/fortune 开始～'
     : '\n\n💡 点击左下角菜单，或从面板点击 Telegram 图标完成绑定。';
@@ -720,8 +720,23 @@ function handleFortune(msg) {
 
   const res = fortune.drawFortune(user);
   if (!res.ok && !res.alreadyDrawn) {
+    if (res.ineligible && res.eligibility) {
+      const e = res.eligibility;
+      return bot.sendMessage(
+        msg.chat.id,
+        `🔒 <b>本月求签资格尚未解锁</b>\n\n` +
+          `需上月（${e.prevMonth}）TG 签到满 <b>${e.requiredCheckins}</b> 次才可求签\n` +
+          `📌 上月已签：<b>${e.prevCheckins} / ${e.requiredCheckins}</b> 次\n` +
+          `📅 本月（${e.currentMonth}）已签：<b>${e.currentMonthCheckins} / ${e.requiredCheckins}</b> 次\n\n` +
+          `💡 发送 /checkin 每日签到满 15 次，下月 1 日即可解锁仙姑灵签！`,
+        chatOptions(msg, {
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: [[{ text: '🎋 查看灵签进度', web_app: { url: `${getPanelUrl()}/fortune` } }]] },
+        })
+      );
+    }
     return bot.sendMessage(msg.chat.id, `🎋 ${res.error || '求签失败'}`, chatOptions(msg, {
-      reply_markup: { inline_keyboard: [[{ text: '🌱 去农场收菜', web_app: { url: `${getPanelUrl()}/farm-game` } }]] },
+      reply_markup: { inline_keyboard: [[{ text: '🎋 查看灵签', web_app: { url: `${getPanelUrl()}/fortune` } }]] },
     }));
   }
 
@@ -800,7 +815,7 @@ function init() {
       { command: 'start', description: '打开机器人菜单' },
       { command: 'checkin', description: '每日签到领种子' },
       { command: 'farm', description: '农场种菜收流量' },
-      { command: 'fortune', description: '每月求签直领流量（300/500/1000 GB）' },
+      { command: 'fortune', description: '每月求签直领流量（需上月签到满15次）' },
       { command: 'me', description: '查看个人信息' },
       { command: 'sub', description: '获取订阅链接' },
       { command: 'traffic', description: '近7天流量' },

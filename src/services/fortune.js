@@ -1,9 +1,10 @@
 // 每月求签小游戏 —— 直接赠送固定流量（不按剩余流量翻倍）
-// 上上签(10%): +1000 GB | 上签(30%): +500 GB | 中签(60%): +300 GB
+// 上上签(10%): +1000 GB | 上吉签(30%): +500 GB | 中吉签(60%): +300 GB
 const db = require('./database');
 const { today } = require('../utils/tgGame');
 
 const GB = 1024 * 1024 * 1024;
+const REQUIRED_PREV_MONTH_CHECKINS = 15;
 
 const TIERS = [
   {
@@ -22,8 +23,8 @@ const TIERS = [
   },
   {
     key: 's',
-    levelName: '上签',
-    badge: '🌸 上签',
+    levelName: '上吉签',
+    badge: '🌸 上吉签',
     bonusGb: 500,
     rateLabel: '+500 GB',
     weight: 30,
@@ -36,8 +37,8 @@ const TIERS = [
   },
   {
     key: 'a',
-    levelName: '中签',
-    badge: '🎋 中签',
+    levelName: '中吉签',
+    badge: '🎋 中吉签',
     bonusGb: 300,
     rateLabel: '+300 GB',
     weight: 60,
@@ -45,13 +46,48 @@ const TIERS = [
     poems: [
       { title: '三阳开泰', text: '云淡风轻日暖融，灵签初启喜相逢。\n三百好礼先入袋，细水长流正兴隆！' },
       { title: '顺风万里', text: '松风竹露两相宜，三百甘霖润心田。\n月月相伴稳如山，从容漫步云端间！' },
-      { title: '平安喜乐', text: '花开时节又逢君，一纸中签意最真。\n稳稳加赠三百G，顺风顺水度今春！' },
+      { title: '平安喜乐', text: '花开时节又逢君，一纸中吉意最真。\n稳稳加赠三百G，顺风顺水度今春！' },
     ],
   },
 ];
 
 function currentMonth() {
   return today().slice(0, 7); // YYYY-MM (Asia/Shanghai)
+}
+
+function previousMonth(month = currentMonth()) {
+  const [yStr, mStr] = String(month).split('-');
+  let y = Number(yStr);
+  let m = Number(mStr) - 1;
+  if (m <= 0) {
+    y -= 1;
+    m = 12;
+  }
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+function getCheckinCountForMonth(userId, month) {
+  const row = db.getDb().prepare(`
+    SELECT COUNT(DISTINCT date) AS cnt
+    FROM tg_checkin
+    WHERE user_id = ?
+      AND date LIKE ?
+  `).get(userId, `${month}-%`);
+  return Number(row?.cnt || 0);
+}
+
+function getCheckinEligibility(userId, month = currentMonth()) {
+  const prevMonth = previousMonth(month);
+  const prevCheckins = getCheckinCountForMonth(userId, prevMonth);
+  const currentMonthCheckins = getCheckinCountForMonth(userId, month);
+  return {
+    eligible: prevCheckins >= REQUIRED_PREV_MONTH_CHECKINS,
+    prevMonth,
+    prevCheckins,
+    requiredCheckins: REQUIRED_PREV_MONTH_CHECKINS,
+    currentMonth: month,
+    currentMonthCheckins,
+  };
 }
 
 function ensureTables() {
@@ -140,6 +176,7 @@ function getState(user) {
   const month = currentMonth();
   const row = db.getDb().prepare('SELECT * FROM tg_fortune_draws WHERE user_id = ? AND month = ?').get(user.id, month);
   const rem = getUserRemainingBytes(user);
+  const eligibility = getCheckinEligibility(user.id, month);
   return {
     ok: true,
     month,
@@ -147,6 +184,7 @@ function getState(user) {
     record: formatRecord(row),
     infinite: rem.infinite,
     remainingBytes: rem.remainingBytes,
+    eligibility,
     globalStats: getGlobalStats(),
   };
 }
@@ -167,6 +205,16 @@ function drawFortune(user) {
       alreadyDrawn: true,
       error: '本月已经求过签啦，请下月再来～',
       record: formatRecord(existing),
+    };
+  }
+
+  const eligibility = getCheckinEligibility(user.id, month);
+  if (!eligibility.eligible) {
+    return {
+      ok: false,
+      ineligible: true,
+      eligibility,
+      error: `暂未解锁本月求签：需上月（${eligibility.prevMonth}）在 TG 机器人签到满 ${REQUIRED_PREV_MONTH_CHECKINS} 天，当前仅签到 ${eligibility.prevCheckins} 天`,
     };
   }
 
@@ -221,12 +269,16 @@ function drawFortune(user) {
     ok: true,
     month,
     record: formatRecord(savedRow),
+    eligibility,
     globalStats: getGlobalStats(),
   };
 }
 
 module.exports = {
   TIERS,
+  REQUIRED_PREV_MONTH_CHECKINS,
+  previousMonth,
+  getCheckinEligibility,
   getState,
   drawFortune,
   getGlobalStats,

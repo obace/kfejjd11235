@@ -21,10 +21,18 @@ test('fortune service getGlobalStats / getState / drawFortune and redesigned for
       traffic_limit INTEGER DEFAULT 0,
       traffic_used INTEGER DEFAULT 0
     );
+    CREATE TABLE tg_checkin (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      date TEXT NOT NULL,
+      amount INTEGER NOT NULL DEFAULT 1,
+      UNIQUE(user_id, date)
+    );
   `);
   rawDb.prepare(`INSERT INTO users (id, username, telegram_id, traffic_limit, traffic_used) VALUES (1, 'alice', '1001', 10737418240, 0)`).run();
   rawDb.prepare(`INSERT INTO users (id, username, telegram_id, traffic_limit, traffic_used) VALUES (2, 'bob', '1002', 21474836480, 0)`).run();
   rawDb.prepare(`INSERT INTO users (id, username, telegram_id, traffic_limit, traffic_used) VALUES (3, 'zero_user', '1003', 0, 0)`).run();
+  rawDb.prepare(`INSERT INTO users (id, username, telegram_id, traffic_limit, traffic_used) VALUES (4, 'new_alt', '1004', 53687091200, 0)`).run();
 
   const dbPath = require.resolve('../src/services/database');
   const fortunePath = require.resolve('../src/services/fortune');
@@ -69,7 +77,23 @@ test('fortune service getGlobalStats / getState / drawFortune and redesigned for
     VALUES (1, '2025-01', 'ss', '上上签', '天降横财', '诗句', 1.0, 1000, 1000)
   `).run();
 
+  // Seed 15 previous-month check-ins for users 1, 2, 3, and only 14 (+ 15 current month) for user 4
+  assert.equal(fortune.previousMonth('2026-01'), '2025-12');
+  const prevMonth = fortune.previousMonth();
+  const curMonth = new Date().toISOString().slice(0, 7);
+  const insCheckin = rawDb.prepare('INSERT INTO tg_checkin (user_id, date, amount) VALUES (?, ?, 1)');
+  for (let d = 1; d <= 15; d++) {
+    const dayStr = String(d).padStart(2, '0');
+    insCheckin.run(1, `${prevMonth}-${dayStr}`);
+    insCheckin.run(2, `${prevMonth}-${dayStr}`);
+    insCheckin.run(3, `${prevMonth}-${dayStr}`);
+    insCheckin.run(4, `${curMonth}-${dayStr}`);
+    if (d <= 14) insCheckin.run(4, `${prevMonth}-${dayStr}`);
+  }
+
   const preDrawState = fortune.getState(user1);
+  assert.equal(preDrawState.eligibility.eligible, true);
+  assert.equal(preDrawState.eligibility.prevCheckins, 15);
   assert.equal(preDrawState.ok, true);
   assert.deepEqual(preDrawState.globalStats, { uniqueUsers: 1, totalDraws: 1, totalBonusBytes: 1000 });
 
@@ -109,7 +133,8 @@ test('fortune service getGlobalStats / getState / drawFortune and redesigned for
 
   for (const id of [
     'btnBackPanel', 'statUniqueUsers', 'statTotalDraws', 'statTotalBonus',
-    'curMonth', 'curRemaining', 'curStatus', 'stageUnbound',
+    'curMonth', 'curRemaining', 'curEligibility', 'curStatus', 'stageUnbound',
+    'stageIneligible', 'eligPrevBar', 'eligCurBar',
     'stageDraw', 'stageResultWrap', 'stageResult', 'cylinderBox',
     'resBadge', 'resTitle', 'resPoem', 'resStats', 'resNote',
     'actBar', 'btnDraw', 'toast',
@@ -138,10 +163,27 @@ test('fortune service getGlobalStats / getState / drawFortune and redesigned for
   const zeroAfterDb = rawDb.prepare('SELECT traffic_limit FROM users WHERE id = 3').get();
   assert.equal(zeroAfterDb.traffic_limit, drawZero.record.bonusBytes);
   assert.ok(auditLogs.some(a => a[0] === 3 && String(a[2]).includes('直接获赠')));
+  assert.deepEqual(fortune.TIERS.map(t => t.levelName), ['上上签', '上吉签', '中吉签']);
+  assert.ok(html.includes('上月TG签到（满15天解锁）'));
+  assert.equal(html.includes('或面板签到'), false);
+  assert.ok(html.includes('🏮 上上签'));
+  assert.ok(html.includes('🌸 上吉签'));
+  assert.ok(html.includes('🎋 中吉签'));
   assert.ok(html.includes('直接赠送 1000 GB'));
   assert.ok(html.includes('直接赠送 500 GB'));
   assert.ok(html.includes('直接赠送 300 GB'));
   assert.equal(html.includes('翻倍'), false);
+
+  // 5c. User 4 (14 prev-month check-ins, 15 current-month) must be blocked as ineligible
+  const altUser = rawDb.prepare('SELECT * FROM users WHERE id = 4').get();
+  const altState = fortune.getState(altUser);
+  assert.equal(altState.eligibility.eligible, false);
+  assert.equal(altState.eligibility.prevCheckins, 14);
+  assert.equal(altState.eligibility.currentMonthCheckins, 15);
+  const altDraw = fortune.drawFortune(altUser);
+  assert.equal(altDraw.ok, false);
+  assert.equal(altDraw.ineligible, true);
+  assert.equal(rawDb.prepare('SELECT traffic_limit FROM users WHERE id = 4').get().traffic_limit, 53687091200);
 
   // 6. Fallback render without optional locals works cleanly
   const fallbackHtml = await ejs.renderFile(viewPath, {});

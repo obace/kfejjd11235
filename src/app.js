@@ -263,7 +263,7 @@ cronTasks.push(cron.schedule('0 6 * * *', async () => {
 
 // 启动
 const server = app.listen(PORT, () => {
-  logger.info({ port: PORT, env: process.env.NODE_ENV || 'development' }, '🚀 大姨子的诱惑已启动');
+  logger.info({ port: PORT, env: process.env.NODE_ENV || 'development' }, '🚀 小姨子的诱惑已启动');
 
   // 启动 TG Bot
   try { require('./services/tgbot').init(); } catch (e) { logger.warn({ err: e.message }, 'TG Bot 启动失败'); }

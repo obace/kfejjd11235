@@ -47,6 +47,7 @@
   }
 
   const stageUnbound = document.getElementById('stageUnbound');
+  const stageIneligible = document.getElementById('stageIneligible');
   const stageDraw = document.getElementById('stageDraw');
   const stageResult = document.getElementById('stageResult');
   const stageResultWrap = document.getElementById('stageResultWrap') || stageResult;
@@ -59,8 +60,54 @@
     el.classList.toggle('hidden', !!hide);
   }
 
+  function renderEligibilityBar(elig) {
+    const el = document.getElementById('curEligibility');
+    if (!el || !elig) return;
+    const req = Number(elig.requiredCheckins || 15);
+    const prev = Number(elig.prevCheckins || 0);
+    el.textContent = elig.eligible
+      ? `✅ ${prev}/${req} 天 · 已解锁`
+      : `🔒 ${prev}/${req} 天 · 未解锁`;
+  }
+
+  function renderIneligibleStage(elig) {
+    setHidden(stageUnbound, true);
+    setHidden(stageDraw, true);
+    setHidden(stageResultWrap, true);
+    setHidden(actBar, true);
+    setHidden(stageIneligible, false);
+    const statusEl = document.getElementById('curStatus');
+    if (statusEl) statusEl.textContent = '上月签到不足';
+    if (!elig) return;
+
+    const req = Number(elig.requiredCheckins || 15);
+    const prev = Number(elig.prevCheckins || 0);
+    const cur = Number(elig.currentMonthCheckins || 0);
+
+    const prevLabel = document.getElementById('eligPrevLabel');
+    const prevText = document.getElementById('eligPrevText');
+    const prevBar = document.getElementById('eligPrevBar');
+    if (prevLabel) prevLabel.textContent = `上月（${elig.prevMonth}）TG 签到`;
+    if (prevText) prevText.textContent = `${prev} / ${req} 天`;
+    if (prevBar) {
+      prevBar.style.width = Math.min(100, Math.round((prev / req) * 100)) + '%';
+      prevBar.classList.toggle('done', prev >= req);
+    }
+
+    const curLabel = document.getElementById('eligCurLabel');
+    const curText = document.getElementById('eligCurText');
+    const curBar = document.getElementById('eligCurBar');
+    if (curLabel) curLabel.textContent = `本月（${elig.currentMonth}）TG 签到`;
+    if (curText) curText.textContent = `${cur} / ${req} 天`;
+    if (curBar) {
+      curBar.style.width = Math.min(100, Math.round((cur / req) * 100)) + '%';
+      curBar.classList.toggle('done', cur >= req);
+    }
+  }
+
   function renderResult(rec, isJustDrawn) {
     setHidden(stageUnbound, true);
+    setHidden(stageIneligible, true);
     setHidden(stageDraw, true);
     setHidden(actBar, true);
     if (stageResult) stageResult.dataset.tier = rec.tierKey || 'a';
@@ -97,11 +144,15 @@
     try {
       const d = await api('/farm/api/fortune/state');
       if (d.globalStats) renderGlobalStats(d.globalStats);
+      if (d.eligibility) renderEligibilityBar(d.eligibility);
       if (!d.ok) {
         if (d.unboundTg) {
           document.getElementById('curStatus').textContent = '未绑定 TG';
           document.getElementById('curRemaining').textContent = '-';
+          const elElig = document.getElementById('curEligibility');
+          if (elElig) elElig.textContent = '-';
           setHidden(stageUnbound, false);
+          setHidden(stageIneligible, true);
           setHidden(stageDraw, true);
           setHidden(stageResultWrap, true);
           setHidden(actBar, true);
@@ -118,9 +169,12 @@
 
       if (d.drawn && d.record) {
         renderResult(d.record, false);
+      } else if (d.eligibility && !d.eligibility.eligible) {
+        renderIneligibleStage(d.eligibility);
       } else {
         document.getElementById('curStatus').textContent = '本月可求签 (剩 1 次)';
         setHidden(stageUnbound, true);
+        setHidden(stageIneligible, true);
         setHidden(stageResultWrap, true);
         setHidden(stageDraw, false);
         setHidden(actBar, false);
@@ -146,9 +200,13 @@
         new Promise(r => setTimeout(r, 1200)),
       ]);
       if (d.globalStats) renderGlobalStats(d.globalStats);
+      if (d.eligibility) renderEligibilityBar(d.eligibility);
       if (!d.ok) {
         if (d.alreadyDrawn && d.record) {
           renderResult(d.record, false);
+        } else if (d.ineligible && d.eligibility) {
+          renderIneligibleStage(d.eligibility);
+          toast(d.error || '暂未满足求签资格', 3500);
         } else {
           toast(d.error || '求签失败', 3500);
         }

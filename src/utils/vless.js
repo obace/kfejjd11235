@@ -45,7 +45,7 @@ function buildTrafficInfoLinks(trafficInfo, linkBuilder, brandSuffix = '') {
   if (!trafficInfo) return [];
   const links = [];
   const brand = brandSuffix ? ` ${brandSuffix}` : '';
-  links.push(linkBuilder(`🍑 大姨子的诱惑 | cd.sd${brand}`));
+  links.push(linkBuilder(`🍑 小姨子的诱惑 | cd.sd${brand}`));
   if (trafficInfo.statusNotice) {
     links.push(linkBuilder(trafficInfo.statusNotice));
   }
@@ -422,7 +422,7 @@ function wrapSurgeProfile(proxyLines, names, noticeLines = []) {
   const groups = [`🚀 节点选择 = select, ${select}`];
   if (names.length) groups.push(`♻️ 自动选择 = url-test, ${names.join(', ')}, url=http://www.gstatic.com/generate_204, interval=300`);
   return [
-    '# 🍑 大姨子的诱惑 | cd.sd (Surge)',
+    '# 🍑 小姨子的诱惑 | cd.sd (Surge)',
     ...noticeLines.map(t => `# ${t}`),
     '',
     '[General]',

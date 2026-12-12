@@ -320,7 +320,7 @@ function handleSubscription(cfg) {
     const subInfo = `upload=${traffic.total_up}; download=${traffic.total_down}; total=${totalBytes}; expire=0`;
     const stateSuffix = user.is_frozen ? '_frozen' : (exceeded ? '_exceeded' : '');
     const finalAllowReason = allowReason === 'ok' ? `ok${stateSuffix}` : `${allowReason}${stateSuffix}`;
-    const panelName = encodeURIComponent('大姨子的诱惑' + cfg.panelSuffix);
+    const panelName = encodeURIComponent('小姨子的诱惑' + cfg.panelSuffix);
     const trafficInfo = { upload: traffic.total_up, download: traffic.total_down, total: totalBytes, statusNotice };
 
     // 按 clientType 生成响应

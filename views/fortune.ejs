@@ -17,7 +17,7 @@ function fmtStatNum(n) {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>仙姑灵签 - 大姨子的诱惑</title>
+<title>仙姑灵签 - 小姨子的诱惑</title>
 <script src="/js/telegram-web-app.js"></script>
 <style nonce="<%= _nonce %>">
 :root {
@@ -263,8 +263,48 @@ body {
   padding: 11px 14px;
   margin-bottom: 14px;
   display: grid;
-  grid-template-columns: 1fr 1.15fr 1.15fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+.elig-box {
+  margin: 14px auto 16px;
+  max-width: 340px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.elig-row {
+  background: rgba(15, 5, 9, 0.56);
+  border: 1px solid rgba(251, 191, 36, 0.18);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.elig-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  color: #f3e8ec;
+  margin-bottom: 6px;
+}
+.elig-head b {
+  color: #fde68a;
+}
+.elig-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.elig-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f59e0b, #fde047);
+  transition: width 0.35s ease;
+}
+.elig-fill.done {
+  background: linear-gradient(90deg, #10b981, #34d399);
 }
 
 .bar-cell {
@@ -763,7 +803,7 @@ body {
   </svg>
 
   <h1>仙姑灵签</h1>
-  <div class="sub">每月一签 · 诚心祈福 · 直接加赠 300 / 500 / 1000 GB 流量</div>
+  <div class="sub">每月一签 · 上月 TG 签到满 15 天解锁 · 直赠 300 / 500 / 1000 GB 流量</div>
 </header>
 
 <!-- 累计参与数据（严格展示三项数据） -->
@@ -793,6 +833,10 @@ body {
     <span id="curRemaining" class="bar-v">加载中...</span>
   </div>
   <div class="bar-cell">
+    <span class="bar-k">📅 上月TG签到（满15天解锁）</span>
+    <span id="curEligibility" class="bar-v">-</span>
+  </div>
+  <div class="bar-cell">
     <span class="bar-k">🏮 本月求签状态</span>
     <span id="curStatus" class="bar-v">-</span>
   </div>
@@ -813,6 +857,34 @@ body {
       每月求签需要先绑定 Telegram 账号。<br>请先返回节点面板完成绑定后再来求签祈福！
     </p>
     <a href="/" class="unbound-btn">返回面板绑定 TG</a>
+  </div>
+
+  <!-- 资格未达标锁态提示 -->
+  <div id="stageIneligible" class="plaque-card shrine-card hidden">
+    <span class="corner-ornament tl"></span><span class="corner-ornament tr"></span>
+    <span class="corner-ornament bl"></span><span class="corner-ornament br"></span>
+    <svg class="unbound-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+      <circle cx="32" cy="32" r="28" fill="rgba(251,191,36,0.12)" stroke="#fbbf24" stroke-width="2"/>
+      <rect x="21" y="29" width="22" height="17" rx="4" stroke="#fde68a" stroke-width="2.5"/>
+      <path d="M25 29V24C25 20.1 28.1 17 32 17C35.9 17 39 20.1 39 24V29" stroke="#fde68a" stroke-width="2.5" stroke-linecap="round"/>
+      <circle cx="32" cy="37.5" r="2" fill="#fde68a"/>
+    </svg>
+    <h3 class="unbound-title">上月 TG 签到未满 15 天，暂不可求签</h3>
+    <p class="unbound-desc">
+      为防止小号套娃，本月求签需<strong>上月在 TG 机器人签到满 15 天</strong>。
+    </p>
+    <div class="elig-box">
+      <div class="elig-row">
+        <div class="elig-head"><span id="eligPrevLabel">上月 TG 签到天数</span><b id="eligPrevText">0 / 15 天</b></div>
+        <div class="elig-track"><div id="eligPrevBar" class="elig-fill" style="width:0%"></div></div>
+      </div>
+      <div class="elig-row">
+        <div class="elig-head"><span id="eligCurLabel">本月 TG 累计签到</span><b id="eligCurText">0 / 15 天</b></div>
+        <div class="elig-track"><div id="eligCurBar" class="elig-fill" style="width:0%"></div></div>
+      </div>
+    </div>
+    <p class="unbound-desc">坚持每日在 TG 机器人签到，本月累计满 15 天后，下月 1 日即可解锁求签！</p>
+    <a href="/" class="unbound-btn">返回面板每日签到</a>
   </div>
 
   <!-- 摇签祈福台 -->
@@ -861,18 +933,18 @@ body {
       </div>
     </div>
 
-    <div class="tier-caption">签位概率与直赠流量（不依赖剩余流量 · 抽中即刻直接到账）</div>
+    <div class="tier-caption">签位概率与直赠流量（上月 TG 签到满 15 天解锁 · 抽中直接到账）</div>
     <div class="tier-grid">
       <div class="tier-item t-ss">
         <div class="t-head"><span class="t-name">🏮 上上签</span><span class="t-prob">10%</span></div>
         <div class="t-desc">直接赠送 1000 GB</div>
       </div>
       <div class="tier-item t-s">
-        <div class="t-head"><span class="t-name">🌸 上签</span><span class="t-prob">30%</span></div>
+        <div class="t-head"><span class="t-name">🌸 上吉签</span><span class="t-prob">30%</span></div>
         <div class="t-desc">直接赠送 500 GB</div>
       </div>
       <div class="tier-item t-a">
-        <div class="t-head"><span class="t-name">🎋 中签</span><span class="t-prob">60%</span></div>
+        <div class="t-head"><span class="t-name">🎋 中吉签</span><span class="t-prob">60%</span></div>
         <div class="t-desc">直接赠送 300 GB</div>
       </div>
     </div>
