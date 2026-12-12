@@ -23,39 +23,77 @@ async function saveAnnouncement() {
   showToast(text ? '✅ 公告已更新' : '✅ 公告已清除');
 }
 
+function isValidSmtpEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+}
+
 async function saveSmtpConfig() {
+  const rawPort = (document.getElementById('smtp-port')?.value ?? '').trim();
+  if (rawPort !== '') {
+    const portNum = Number(rawPort);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      showToast('❌ SMTP 端口必须为 1-65535 的整数');
+      return;
+    }
+  }
   const body = {
     enabled: !!document.getElementById('smtp-enabled')?.checked,
     host: document.getElementById('smtp-host')?.value.trim() || '',
-    port: parseInt(document.getElementById('smtp-port')?.value, 10) || 587,
+    port: rawPort === '' ? '' : Number(rawPort),
     secure: !!document.getElementById('smtp-secure')?.checked,
     user: document.getElementById('smtp-user')?.value.trim() || '',
     pass: document.getElementById('smtp-pass')?.value || '',
     fromName: document.getElementById('smtp-from-name')?.value.trim() || '',
     fromEmail: document.getElementById('smtp-from-email')?.value.trim() || '',
   };
-  const res = await fetch('/admin/api/smtp/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({ ok: false, error: '服务器返回异常' }));
-  if (data.ok) showToast('✅ SMTP 配置已保存');
-  else showToast('❌ ' + (data.error || '保存失败'));
+  const btn = document.getElementById('btn-save-smtp');
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '保存中...';
+  }
+  try {
+    const res = await fetch('/admin/api/smtp/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: '服务器返回异常' }));
+    if (data.ok) showToast('✅ SMTP 配置已保存');
+    else showToast('❌ ' + (data.error || '保存失败'));
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
 }
 
 async function testSmtp() {
   const to = document.getElementById('smtp-test-to')?.value.trim() || '';
-  if (!to) {
-    showToast('❌ 请先输入测试收件邮箱');
+  if (!isValidSmtpEmail(to)) {
+    showToast('❌ 请输入有效的测试收件邮箱');
     return;
   }
-  const res = await fetch('/admin/api/smtp/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
-    body: JSON.stringify({ to }),
-  });
-  const data = await res.json().catch(() => ({ ok: false, error: '服务器返回异常' }));
-  if (data.ok) showToast('✅ 测试邮件已发送');
-  else showToast('❌ ' + (data.error || '发送失败'));
+  const btn = document.getElementById('btn-test-smtp');
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '发送中...';
+  }
+  try {
+    const res = await fetch('/admin/api/smtp/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
+      body: JSON.stringify({ to }),
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: '服务器返回异常' }));
+    if (data.ok) showToast('✅ 测试邮件已发送');
+    else showToast('❌ ' + (data.error || '发送失败'));
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
 }

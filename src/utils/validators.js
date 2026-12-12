@@ -28,6 +28,11 @@ function isValidHost(host) {
   return HOST_RE.test(value);
 }
 
+function isValidEmail(email) {
+  const value = String(email || '').trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
 function normalizeUsernameInput(raw, maxLen = USERNAME_MAX_LEN) {
   const value = String(raw || '').trim();
   if (!value) return '';
@@ -40,5 +45,6 @@ module.exports = {
   parseIntId,
   isValidHost,
   USERNAME_MAX_LEN,
+  isValidEmail,
   normalizeUsernameInput,
 };

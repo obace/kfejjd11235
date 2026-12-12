@@ -1,9 +1,9 @@
 const express = require('express');
 const db = require('../../services/database');
-const { verifyConnection, sendMail } = require('../../services/mailer');
+const { DEFAULT_FROM_NAME, escapeHtml, getConfig, sendMail } = require('../../services/mailer');
 const { dateKeyInTimeZone, formatDateTimeInTimeZone, parseDateInput, normalizeLegacyLocalSqlToUtc } = require('../../utils/time');
-const { parseIntId } = require('../../utils/validators');
-const { encrypt } = require('../../utils/crypto');
+const { parseIntId, isValidEmail } = require('../../utils/validators');
+const { encrypt, decrypt } = require('../../utils/crypto');
 
 const router = express.Router();
 const ADMIN_STATS_CACHE_TTL_MS = Math.max(1000, parseInt(process.env.ADMIN_STATS_CACHE_TTL_MS || '5000', 10) || 5000);
@@ -147,22 +147,72 @@ router.post('/notify/test', async (req, res) => {
   } catch (e) { res.json({ ok: false, error: e.message }); }
 });
 
+function buildSmtpTestEmail({ fromName, fromEmail, host, port, sentAt }) {
+  const safeSender = fromName ? `${fromName} <${fromEmail}>` : fromEmail;
+  const text = [
+    '您好：',
+    '',
+    '这是一封系统发信配置确认邮件，用于验证当前 SMTP 通道、发件人地址与签名配置是否正常工作。',
+    '',
+    `发件人：${safeSender}`,
+    `发信服务器：${host}:${port}`,
+    `发送时间：${sentAt} (UTC+8)`,
+    '',
+    '收到此邮件说明发信链路运行正常，无需回复本邮件。',
+  ].join('\n');
+
+  const html = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;max-width:560px;margin:20px auto;padding:24px;border:1px solid #e5e7eb;border-radius:8px;color:#111827;line-height:1.6;">
+  <p style="margin:0 0 12px;font-size:15px;font-weight:600;">发信服务配置确认</p>
+  <p style="margin:0 0 16px;font-size:14px;color:#374151;">这是一封系统发信配置确认邮件，用于验证当前 SMTP 通道、发件人地址与签名配置是否正常工作。</p>
+  <div style="margin:16px 0;padding:14px 16px;background-color:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;font-size:13px;color:#374151;">
+    <p style="margin:0 0 6px;"><strong>发件人：</strong>${escapeHtml(safeSender)}</p>
+    <p style="margin:0 0 6px;"><strong>发信服务器：</strong>${escapeHtml(host)}:${escapeHtml(String(port))}</p>
+    <p style="margin:0;"><strong>发送时间：</strong>${escapeHtml(sentAt)} (UTC+8)</p>
+  </div>
+  <p style="margin:12px 0 0;font-size:12px;color:#6b7280;">收到此邮件说明发信链路运行正常，无需回复本邮件。</p>
+</div>`;
+
+  return {
+    subject: '发信服务连通性确认通知',
+    text,
+    html,
+  };
+}
+
 router.post('/smtp/config', (req, res) => {
   try {
     const enabled = req.body?.enabled === true || req.body?.enabled === 'true';
     const secure = req.body?.secure === true || req.body?.secure === 'true';
     const host = String(req.body?.host || '').trim();
     const user = String(req.body?.user || '').trim();
-    const fromName = String(req.body?.fromName || '大姨子的诱惑').trim().slice(0, 64);
+    const fromName = String(req.body?.fromName || '').trim().slice(0, 64) || DEFAULT_FROM_NAME;
     const fromEmail = String(req.body?.fromEmail || '').trim();
-    const port = parseInt(req.body?.port, 10) || 587;
+    const rawPort = String(req.body?.port ?? '').trim();
+    const port = rawPort === '' ? 587 : Number(rawPort);
     const pass = String(req.body?.pass || '');
 
+    if (rawPort !== '' && !(Number.isInteger(port) && port >= 1 && port <= 65535)) {
+      return res.status(400).json({ ok: false, error: 'SMTP 端口必须为 1-65535 的整数' });
+    }
+
     if (enabled) {
-      if (!host) return res.status(400).json({ ok: false, error: 'SMTP host 不能为空' });
+      if (!host) return res.status(400).json({ ok: false, error: 'SMTP 主机不能为空' });
       if (!user) return res.status(400).json({ ok: false, error: 'SMTP 用户名不能为空' });
-      if (!fromEmail) return res.status(400).json({ ok: false, error: '发件邮箱不能为空' });
-      if (!(port >= 1 && port <= 65535)) return res.status(400).json({ ok: false, error: 'SMTP 端口不合法' });
+      if (!fromEmail || !isValidEmail(fromEmail)) {
+        return res.status(400).json({ ok: false, error: '发件邮箱格式不正确' });
+      }
+      if (port === 465 && !secure) {
+        return res.status(400).json({ ok: false, error: '465 端口通常需要启用 SSL/TLS，请勾选使用 SSL/TLS' });
+      }
+      if (port === 587 && secure) {
+        return res.status(400).json({ ok: false, error: '587 端口为 STARTTLS 端口，请取消勾选直接 SSL/TLS' });
+      }
+      const hasSavedPass = Boolean(decrypt(db.getSetting('smtp_pass')));
+      if (!pass && !hasSavedPass) {
+        return res.status(400).json({ ok: false, error: '首次启用 SMTP 必须填写密码' });
+      }
+    } else if (fromEmail && !isValidEmail(fromEmail)) {
+      return res.status(400).json({ ok: false, error: '发件邮箱格式不正确' });
     }
 
     db.setSetting('smtp_enabled', enabled ? 'true' : 'false');
@@ -183,12 +233,26 @@ router.post('/smtp/config', (req, res) => {
 router.post('/smtp/test', async (req, res) => {
   try {
     const to = String(req.body?.to || '').trim();
-    if (!to) return res.status(400).json({ ok: false, error: '请输入测试收件邮箱' });
-    await verifyConnection();
+    if (!isValidEmail(to)) {
+      return res.status(400).json({ ok: false, error: '请输入有效的测试收件邮箱' });
+    }
+    const cfg = getConfig();
+    if (!cfg.enabled || !cfg.host || !cfg.user || !cfg.pass) {
+      return res.status(400).json({ ok: false, error: 'SMTP 未启用或配置不完整，请先保存完整配置' });
+    }
+    const sentAt = formatDateTimeInTimeZone(new Date());
+    const mail = buildSmtpTestEmail({
+      fromName: cfg.fromName,
+      fromEmail: cfg.fromEmail || cfg.user,
+      host: cfg.host,
+      port: cfg.port,
+      sentAt,
+    });
     await sendMail({
       to,
-      subject: 'SMTP 测试邮件',
-      text: '这是一封来自 大姨子的诱惑 的 SMTP 测试邮件。',
+      subject: mail.subject,
+      text: mail.text,
+      html: mail.html,
     });
     db.addAuditLog(req.user.id, 'smtp_test_send', `发送 SMTP 测试邮件到 ${to}`, req.clientIp || req.ip);
     return res.json({ ok: true });

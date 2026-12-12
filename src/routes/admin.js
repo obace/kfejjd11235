@@ -33,7 +33,7 @@ router.get('/', (req, res) => {
     smtpPort: parseInt(db.getSetting('smtp_port') || '587', 10) || 587,
     smtpSecure: db.getSetting('smtp_secure') === 'true',
     smtpUser: db.getSetting('smtp_user') || '',
-    smtpFromName: db.getSetting('smtp_from_name') || '大姨子的诱惑',
+    smtpFromName: db.getSetting('smtp_from_name') || 'CD.SD 安全中心',
     smtpFromEmail: db.getSetting('smtp_from_email') || '',
     tgEvents,
     announcement: db.getSetting('announcement') || '',

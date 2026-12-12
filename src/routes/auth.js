@@ -8,7 +8,7 @@ const { requireAuth } = require('../middleware/auth');
 const { csrfProtection } = require('../middleware/csrf');
 const { getClientIp, parseIpAllowlist, isIpAllowed } = require('../utils/clientIp');
 const { safeTokenEqual } = require('../utils/securityTokens');
-const { toPosInt } = require('../utils/validators');
+const { toPosInt, isValidEmail } = require('../utils/validators');
 const { hashPassword, verifyPassword } = require('../utils/password');
 const { sendMail } = require('../services/mailer');
 
@@ -381,11 +381,6 @@ const emailLoginLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-function isValidEmail(email) {
-  const value = String(email || '').trim();
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-}
-
 function normalizeInviteCode(code) {
   return String(code || '').trim().toUpperCase();
 }
@@ -586,7 +581,7 @@ router.post('/forgot-send-code', emailLoginLimiter, csrfProtection, async (req, 
   } catch (err) {
     logger.warn({ err, email }, '发送重置验证码失败');
     forgotCodes.delete(email);
-    res.json({ ok: false, error: '邮件发送失败' });
+    res.json({ ok: false, error: getSendMailErrorMessage(err) });
   }
 });
 

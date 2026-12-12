@@ -334,7 +334,7 @@ function initTables() {
   upsert.run('smtp_secure', 'false');
   upsert.run('smtp_user', '');
   upsert.run('smtp_pass', '');
-  upsert.run('smtp_from_name', '大姨子的诱惑');
+  upsert.run('smtp_from_name', 'CD.SD 安全中心');
   upsert.run('smtp_from_email', '');
 
   db.prepare(`
