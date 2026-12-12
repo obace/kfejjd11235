@@ -22,8 +22,6 @@ const DB_PATH = path.join(DATA_DIR, 'panel.db');
 
 let db;
 
-const INVITE_CODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
 function getDb() {
   if (!db) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -75,6 +73,7 @@ function initRepos() {
   inviteRepo.init({
     getDb,
     getUserById: userRepo.getUserById,
+    getUserTraffic: trafficRepo.getUserTraffic,
     getSetting: settingsRepo.getSetting,
     addAuditLog: settingsRepo.addAuditLog,
   });
@@ -319,6 +318,8 @@ function initTables() {
   upsert.run('rotate_port_max', '60000');
   upsert.run('max_users', '0');
   upsert.run('registration_open', 'true');
+  upsert.run('invite_registration_enabled', 'false');
+  upsert.run('invite_code_price_gb', '100');
   upsert.run('nodeloc_registration_open', 'true');
   upsert.run('nodeloc_login_open', 'true');
   upsert.run('auto_delete_unbound_tg_enabled', 'true');
@@ -538,7 +539,10 @@ module.exports = {
   cleanupMetrics: callWithDb((...a) => metricsRepo.cleanupMetrics(...a)),
   // 邀请码
   cleanupExpiredInviteCodes: callWithDb(inviteRepo.cleanupExpiredInviteCodes),
+  getInvitePriceGb: callWithDb(inviteRepo.getInvitePriceGb),
+  getActiveInviteCodesByUser: callWithDb(inviteRepo.getActiveInviteCodesByUser),
   getInviteGenerateStatusByUser: callWithDb(inviteRepo.getInviteGenerateStatusByUser),
+  getInviteAdminSummary: callWithDb(inviteRepo.getInviteAdminSummary),
   getUsableInviteCode: callWithDb(inviteRepo.getUsableInviteCode),
   generateInviteCodeForUser: callWithDb(inviteRepo.generateInviteCodeForUser),
 };

@@ -145,7 +145,7 @@ router.get('/', requireAuth, (req, res) => {
   const myUuidDays = groupCfg[gl].uuid_days;
   const mySubDays = groupCfg[gl].sub_days;
   const inviteStatus = db.getInviteGenerateStatusByUser(user.id, !!user.is_admin);
-  const canUseInviteFeature = gl >= 1;
+  const canUseInviteFeature = true;
 
   res.render('panel', {
     user, userNodes, traffic, globalTraffic, formatBytes,
@@ -174,6 +174,11 @@ router.get('/', requireAuth, (req, res) => {
     uuidResetLabel: myUuidDays > 0 ? `每${myUuidDays}天` : '不重置',
     subResetLabel: mySubDays > 0 ? `每${mySubDays}天` : '不重置',
     activeInvite: inviteStatus.activeInvite,
+    activeInviteCodes: inviteStatus.activeCodes || (inviteStatus.activeInvite ? [inviteStatus.activeInvite] : []),
+    usedInviteCount: inviteStatus.usedInviteCount || 0,
+    invitePriceGb: inviteStatus.priceGb ?? 100,
+    inviteBlockReason: inviteStatus.blockReason || '',
+    inviteRemainingBytes: inviteStatus.remainingBytes ?? 0,
     nextInviteGenerateAt: inviteStatus.nextGenerateAt,
     canGenerateInvite: canUseInviteFeature && inviteStatus.canGenerate,
     canUseInviteFeature,

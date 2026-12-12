@@ -622,28 +622,54 @@ router.post('/forgot-reset', emailLoginLimiter, csrfProtection, (req, res) => {
 
 router.post('/generate-invite-code', requireAuth, csrfProtection, (req, res) => {
   try {
-    if ((req.user?.trust_level || 0) < 1) {
-      return res.status(403).json({ ok: false, error: '仅 VIP 及以上等级可生成邀请码' });
-    }
-    const result = db.generateInviteCodeForUser(req.user.id, !!req.user.is_admin);
+    const isAdmin = !!req.user?.is_admin;
+    const result = db.generateInviteCodeForUser(req.user.id, isAdmin);
     if (!result.ok) {
+      if (result.reason === 'user_restricted') {
+        return res.status(403).json({ ok: false, reason: result.reason, error: '账号处于冻结或封禁状态，无法兑换邀请码' });
+      }
+      if (result.reason === 'infinite_unsupported') {
+        return res.status(400).json({ ok: false, reason: result.reason, error: '无限流量配额暂不支持扣除流量兑换邀请码' });
+      }
+      if (result.reason === 'insufficient_traffic') {
+        const remainGb = ((Number(result.remainingBytes || 0)) / (1024 * 1024 * 1024)).toFixed(2);
+        return res.status(400).json({
+          ok: false,
+          reason: result.reason,
+          error: `可用剩余流量不足（需 ${result.priceGb} GB，当前剩余 ${remainGb} GB）`,
+          priceGb: result.priceGb,
+          remainingBytes: result.remainingBytes,
+        });
+      }
       return res.json({
         ok: false,
-        error: '每周只能生成一个邀请码',
-        invite: result.invite,
-        nextGenerateAt: result.nextGenerateAt,
+        reason: result.reason || 'daily_limit',
+        error: '每天每用户只允许兑换 1 个邀请码，请明日 00:00 后再试',
+        invite: result.invite || null,
+        activeCodes: result.activeCodes || [],
+        nextGenerateAt: result.nextGenerateAt || null,
       });
     }
 
-    db.addAuditLog(req.user.id, 'invite_code_generate', `生成邀请码 ${result.invite.code}`, getClientIp(req));
+    if (!isAdmin && Number(result.costBytes || 0) > 0) {
+      emitSyncAll();
+    }
+    const logDetail = isAdmin
+      ? `生成邀请码 ${result.invite.code}（管理员）`
+      : `兑换邀请码 ${result.invite.code}（消耗 ${result.priceGb} GB 流量）`;
+    db.addAuditLog(req.user.id, 'invite_code_generate', logDetail, getClientIp(req));
     return res.json({
       ok: true,
       invite: result.invite,
-      nextGenerateAt: result.nextGenerateAt,
+      activeCodes: result.activeCodes || (result.invite ? [result.invite] : []),
+      nextGenerateAt: result.nextGenerateAt || null,
+      priceGb: result.priceGb,
+      costBytes: result.costBytes || 0,
+      remainingBytes: result.remainingBytes,
     });
   } catch (err) {
-    logger.error({ err, userId: req.user?.id }, '生成邀请码失败');
-    return res.status(500).json({ ok: false, error: '生成邀请码失败，请稍后重试' });
+    logger.error({ err, userId: req.user?.id }, '兑换邀请码失败');
+    return res.status(500).json({ ok: false, error: '兑换邀请码失败，请稍后重试' });
   }
 });
 

@@ -65,7 +65,11 @@ const AUDIT_ACTION_LABELS = {
   login_nodeloc: 'NodeLoc 登录',
   logout: '退出登录',
   user_register: '用户注册',
+  user_register_email: '邮箱注册',
   user_register_oauth: 'OAuth 注册',
+  invite_code_generate: '兑换邀请码',
+  invite_registration_toggle: '邀请码注册开关',
+  invite_price_update: '邀请码兑换价格',
   tg_bind: '绑定 Telegram',
   tg_bind_gift: '绑定 TG 赠流',
   fortune_draw: '仙姑灵签',
@@ -291,6 +295,25 @@ router.post('/registration-open', (req, res) => {
   db.setSetting('registration_open', open ? 'true' : 'false');
   db.addAuditLog(req.user.id, 'registration_toggle', open ? '开放注册' : '关闭注册', req.clientIp || req.ip);
   res.json({ ok: true, open });
+});
+
+router.post('/invite-registration-open', (req, res) => {
+  const open = req.body?.open === true || req.body?.open === 'true';
+  db.setSetting('invite_registration_enabled', open ? 'true' : 'false');
+  db.addAuditLog(req.user.id, 'invite_registration_toggle', open ? '开启邀请码注册（仅限邮箱注册）' : '关闭邀请码注册', req.clientIp || req.ip);
+  res.json({ ok: true, open });
+});
+
+router.post('/invite-price', (req, res) => {
+  const raw = String(req.body?.priceGb ?? '').trim();
+  const num = Number(raw);
+  if (!raw || !Number.isFinite(num) || num <= 0 || num > 100000) {
+    return res.status(400).json({ ok: false, error: '邀请码兑换价格必须为 0 ~ 100000 GB 的正数' });
+  }
+  const cleanPrice = Math.round(num * 100) / 100;
+  db.setSetting('invite_code_price_gb', String(cleanPrice));
+  db.addAuditLog(req.user.id, 'invite_price_update', `设置邀请码兑换价格: ${cleanPrice} GB`, req.clientIp || req.ip);
+  return res.json({ ok: true, priceGb: cleanPrice });
 });
 
 router.post('/auto-delete-unbound-tg', (req, res) => {

@@ -44,6 +44,8 @@ router.get('/', (req, res) => {
     autoDeleteUnboundEnabled: db.getSetting('auto_delete_unbound_tg_enabled') === 'true',
     autoDeleteUnboundDays: parseInt(db.getSetting('auto_delete_unbound_tg_days'), 10) || 7,
     inviteRegistrationOpen: db.getSetting('invite_registration_enabled') !== 'false',
+    inviteCodePriceGb: db.getInvitePriceGb(),
+    inviteAdminSummary: db.getInviteAdminSummary(),
     allowedEmailDomains: db.getSetting('allowed_email_domains') || '',
     userCount: db.getUserCount(),
     tgBoundUserCount: db.getTgBoundUserCount(),

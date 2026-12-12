@@ -87,43 +87,56 @@
     <div class="glass rounded-2xl p-5">
       <div class="flex items-center justify-between gap-3 flex-wrap mb-3">
         <div>
-          <h2 class="text-white font-semibold text-sm">邀请码</h2>
-          <p class="text-gray-500 text-xs mt-1">仅 VIP 及以上等级可生成邀请码，每位用户每周可生成 1 个，生成后 7 天内有效</p>
+          <div class="flex items-center gap-2 flex-wrap">
+            <h2 class="text-white font-semibold text-sm">🎟️ 邀请码兑换</h2>
+            <span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">已成功邀请 <%= usedInviteCount %> 人</span>
+          </div>
+          <p class="text-gray-500 text-xs mt-1">
+            <% if (user.is_admin) { %>
+              管理员可免费生成邀请码；被邀请人邮箱注册赠 <span class="text-emerald-300">30 GB</span> 流量（需遵循绑定 TG 规则）
+            <% } else { %>
+              消耗 <span class="text-amber-300 font-medium"><%= invitePriceGb %> GB</span> 可用流量兑换 1 个邀请码 · 每人每天限兑 1 个 · 7 天有效 · 受邀人注册赠 <span class="text-emerald-300">30 GB</span>（需绑定 TG，邀请人无奖励）
+            <% } %>
+          </p>
         </div>
-        <button id="btn-generate-invite" class="bg-emerald-600 hover:bg-emerald-500 disabled:bg-gray-700 disabled:text-gray-400 text-white px-4 py-2.5 rounded-xl text-sm transition font-medium" <%= canGenerateInvite ? '' : 'disabled' %>>生成邀请码</button>
+        <button id="btn-generate-invite" class="bg-emerald-600 hover:bg-emerald-500 disabled:bg-gray-700 disabled:text-gray-400 text-white px-4 py-2.5 rounded-xl text-sm transition font-medium" <%= canGenerateInvite ? '' : 'disabled' %>>
+          <%= user.is_admin ? '生成邀请码' : ('兑换邀请码 (-' + invitePriceGb + ' GB)') %>
+        </button>
       </div>
       <div id="invite-code-card" class="rounded-xl border border-white/8 bg-black/20 p-4">
-        <% if (activeInvite) { %>
-          <div class="flex items-center justify-between gap-3 flex-wrap">
-            <div>
-              <div class="text-gray-400 text-[11px] mb-1">当前邀请码</div>
-              <div id="invite-code-value" class="text-emerald-300 text-lg font-mono tracking-[0.25em]"><%= activeInvite.code %></div>
-            </div>
-            <button id="btn-copy-invite" class="bg-white/8 hover:bg-white/12 text-white px-4 py-2 rounded-xl text-sm transition">复制</button>
-          </div>
-          <p id="invite-code-expiry" class="text-gray-500 text-xs mt-3">有效至 <%= formatDateTimeInTimeZone(activeInvite.expires_at, 'Asia/Shanghai', true) %>（上海时间）</p>
-        <% } else { %>
-          <div id="invite-code-empty" class="text-gray-500 text-sm">当前没有可用邀请码</div>
-          <div id="invite-code-generated" class="hidden">
-            <div class="flex items-center justify-between gap-3 flex-wrap">
-              <div>
-                <div class="text-gray-400 text-[11px] mb-1">当前邀请码</div>
-                <div id="invite-code-value" class="text-emerald-300 text-lg font-mono tracking-[0.25em]"></div>
+        <div id="invite-active-list" class="space-y-2.5">
+          <% if (activeInviteCodes && activeInviteCodes.length > 0) { %>
+            <% activeInviteCodes.forEach(function(item) { %>
+              <div class="flex items-center justify-between gap-3 flex-wrap rounded-lg bg-black/25 px-3.5 py-2.5 border border-white/5">
+                <div>
+                  <div class="text-emerald-300 text-base font-mono tracking-[0.2em]"><%= item.code %></div>
+                  <div class="text-gray-500 text-[11px] mt-0.5">有效至 <%= formatDateTimeInTimeZone(item.expires_at, 'Asia/Shanghai', true) %>（上海时间）</div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button type="button" data-copy-invite-code="<%= item.code %>" class="bg-white/8 hover:bg-white/15 text-white px-3 py-1.5 rounded-lg text-xs transition">复制邀请码</button>
+                  <button type="button" data-copy-invite-link="<%= item.code %>" class="bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 px-3 py-1.5 rounded-lg text-xs transition">复制注册链接</button>
+                </div>
               </div>
-              <button id="btn-copy-invite" class="bg-white/8 hover:bg-white/12 text-white px-4 py-2 rounded-xl text-sm transition">复制</button>
-            </div>
-            <p id="invite-code-expiry" class="text-gray-500 text-xs mt-3"></p>
-          </div>
-        <% } %>
-        <p id="invite-next-generate" class="text-gray-500 text-xs mt-3">
-          <% if (!canUseInviteFeature) { %>
-            当前用户组为 <span class="text-cyan-300"><%= userGroupLabel %></span>，仅 VIP 及以上等级可生成邀请码
-          <% } else if (canGenerateInvite) { %>
-            现在可以生成新的邀请码
+            <% }); %>
           <% } else { %>
-            下次可生成时间：<span class="text-cyan-300"><%= formatDateTimeInTimeZone(nextInviteGenerateAt, 'Asia/Shanghai', true) %></span>
+            <div id="invite-code-empty" class="text-gray-500 text-sm">当前没有可用邀请码</div>
+          <% } %>
+        </div>
+        <p id="invite-next-generate" class="text-gray-500 text-xs mt-3">
+          <% if (user.is_admin) { %>
+            管理员账号可随时生成邀请码
+          <% } else if (inviteBlockReason === 'daily_limit' && nextInviteGenerateAt) { %>
+            今日已兑换邀请码，下次可兑换时间：<span class="text-cyan-300"><%= formatDateTimeInTimeZone(nextInviteGenerateAt, 'Asia/Shanghai', true) %></span>
             <span class="text-gray-600">·</span>
             <span id="invite-generate-countdown" class="text-amber-300">计算中...</span>
+          <% } else if (inviteBlockReason === 'user_restricted') { %>
+            <span class="text-red-400">当前账号处于冻结或封禁状态，暂不可兑换邀请码</span>
+          <% } else if (inviteBlockReason === 'infinite_unsupported') { %>
+            <span class="text-amber-300">当前为无限流量配额，暂不支持扣除流量兑换邀请码</span>
+          <% } else if (inviteBlockReason === 'insufficient_traffic') { %>
+            <span class="text-amber-300">当前可用剩余流量不足 <%= invitePriceGb %> GB（剩余 <%= formatBytes(inviteRemainingBytes) %>），暂不可兑换</span>
+          <% } else { %>
+            今日可消耗 <span class="text-amber-300"><%= invitePriceGb %> GB</span> 流量兑换 1 个邀请码（当前剩余 <span class="text-emerald-300"><%= formatBytes(inviteRemainingBytes) %></span>）
           <% } %>
         </p>
       </div>
@@ -337,23 +350,60 @@
         hour12: false,
       }).format(d);
     }
-    function renderInvite(invite) {
-      const empty = document.getElementById('invite-code-empty');
-      const generated = document.getElementById('invite-code-generated');
-      const value = document.getElementById('invite-code-value');
-      const expiry = document.getElementById('invite-code-expiry');
-      if (!value || !expiry) return;
-      if (empty) empty.classList.add('hidden');
-      if (generated) generated.classList.remove('hidden');
-      value.textContent = invite.code || '';
-      expiry.textContent = '有效至 ' + formatInviteDate(invite.expires_at) + '（上海时间）';
+    function bindInviteCopyButtons() {
+      document.querySelectorAll('[data-copy-invite-code]').forEach((el) => {
+        el.onclick = () => {
+          const code = (el.dataset.copyInviteCode || '').trim();
+          if (!code) return;
+          navigator.clipboard.writeText(code).then(() => toast('✅ 邀请码已复制'));
+        };
+      });
+      document.querySelectorAll('[data-copy-invite-link]').forEach((el) => {
+        el.onclick = () => {
+          const code = (el.dataset.copyInviteLink || '').trim();
+          if (!code) return;
+          const url = window.location.origin + '/auth/email-register?inviteCode=' + encodeURIComponent(code);
+          navigator.clipboard.writeText(url).then(() => toast('✅ 邀请注册链接已复制'));
+        };
+      });
     }
+    bindInviteCopyButtons();
+
+    function renderInviteList(codes, fallbackInvite) {
+      const list = document.getElementById('invite-active-list');
+      if (!list) return;
+      const items = (Array.isArray(codes) && codes.length > 0) ? codes : (fallbackInvite ? [fallbackInvite] : []);
+      if (items.length === 0) {
+        list.innerHTML = '<div id="invite-code-empty" class="text-gray-500 text-sm">当前没有可用邀请码</div>';
+        return;
+      }
+      list.innerHTML = items.map((item) => {
+        const code = esc(item.code || '');
+        const exp = esc(formatInviteDate(item.expires_at));
+        return '<div class="flex items-center justify-between gap-3 flex-wrap rounded-lg bg-black/25 px-3.5 py-2.5 border border-white/5">' +
+          '<div><div class="text-emerald-300 text-base font-mono tracking-[0.2em]">' + code + '</div>' +
+          '<div class="text-gray-500 text-[11px] mt-0.5">有效至 ' + exp + '（上海时间）</div></div>' +
+          '<div class="flex items-center gap-2">' +
+          '<button type="button" data-copy-invite-code="' + code + '" class="bg-white/8 hover:bg-white/15 text-white px-3 py-1.5 rounded-lg text-xs transition">复制邀请码</button>' +
+          '<button type="button" data-copy-invite-link="' + code + '" class="bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 px-3 py-1.5 rounded-lg text-xs transition">复制注册链接</button>' +
+          '</div></div>';
+      }).join('');
+      bindInviteCopyButtons();
+    }
+
+    const inviteIsAdmin = <%- JSON.stringify(!!user.is_admin) %>;
+    let inviteBlockReason = <%- JSON.stringify(inviteBlockReason || '') %>;
+    const invitePriceGb = <%- JSON.stringify(invitePriceGb ?? 100) %>;
+
     async function generateInviteCode() {
       const btn = document.getElementById('btn-generate-invite');
       if (!btn) return;
+      if (!inviteIsAdmin && !confirm(`确认扣除 ${invitePriceGb} GB 可用流量兑换 1 个邀请码吗？兑换后不可退还。`)) {
+        return;
+      }
       btn.disabled = true;
       const prevText = btn.textContent;
-      btn.textContent = '生成中...';
+      btn.textContent = '兑换中...';
       try {
         const res = await fetch('/auth/generate-invite-code', {
           method: 'POST',
@@ -361,55 +411,62 @@
         });
         const data = await res.json();
         if (data.ok && data.invite) {
-          renderInvite(data.invite);
+          renderInviteList(data.activeCodes, data.invite);
           const nextEl = document.getElementById('invite-next-generate');
-          if (nextEl && data.nextGenerateAt) {
-            nextEl.innerHTML = '下次可生成时间：<span class="text-cyan-300">' + formatInviteDate(data.nextGenerateAt) + '</span> <span class="text-gray-600">·</span> <span id="invite-generate-countdown" class="text-amber-300">计算中...</span>';
+          if (!inviteIsAdmin) {
+            inviteBlockReason = 'daily_limit';
+            if (nextEl && data.nextGenerateAt) {
+              nextEl.innerHTML = '今日已兑换邀请码，下次可兑换时间：<span class="text-cyan-300">' + formatInviteDate(data.nextGenerateAt) + '</span> <span class="text-gray-600">·</span> <span id="invite-generate-countdown" class="text-amber-300">计算中...</span>';
+            }
+            window._nextInviteGenerateAt = data.nextGenerateAt ? new Date(String(data.nextGenerateAt).replace(' ', 'T') + 'Z').getTime() : 0;
+            btn.disabled = true;
+            toast(`✅ 已扣除 ${data.priceGb ?? invitePriceGb} GB 流量并兑换邀请码`);
+            refreshPanelSummary();
+            tickInviteCountdown();
+          } else {
+            btn.disabled = false;
+            toast('✅ 邀请码已生成');
           }
-          window._nextInviteGenerateAt = data.nextGenerateAt ? new Date(String(data.nextGenerateAt).replace(' ', 'T') + 'Z').getTime() : 0;
-          btn.disabled = true;
-          toast('✅ 邀请码已生成');
-          tickInviteCountdown();
           return;
         }
-        if (data.invite) renderInvite(data.invite);
+        if (data.activeCodes || data.invite) renderInviteList(data.activeCodes, data.invite);
+        if (data.reason) inviteBlockReason = data.reason;
         if (data.nextGenerateAt) {
           window._nextInviteGenerateAt = new Date(String(data.nextGenerateAt).replace(' ', 'T') + 'Z').getTime();
           tickInviteCountdown();
         }
-        toast(data.error || '生成失败', 2500, 'error');
+        toast(data.error || '兑换失败', 3000, 'error');
       } catch (_) {
-        toast('生成邀请码失败', 2500, 'error');
+        toast('兑换邀请码失败', 2500, 'error');
       } finally {
-        btn.disabled = !!window._nextInviteGenerateAt;
+        if (!inviteIsAdmin && (inviteBlockReason || window._nextInviteGenerateAt)) {
+          btn.disabled = true;
+        } else {
+          btn.disabled = false;
+        }
         btn.textContent = prevText;
       }
     }
-    function copyInviteCode() {
-      const value = document.getElementById('invite-code-value');
-      if (!value || !value.textContent.trim()) return;
-      navigator.clipboard.writeText(value.textContent.trim()).then(() => toast('✅ 邀请码已复制'));
-    }
+
     const nextInviteGenerateAt = <%- JSON.stringify(nextInviteGenerateAt || null) %>;
     window._nextInviteGenerateAt = nextInviteGenerateAt ? new Date(String(nextInviteGenerateAt).replace(' ', 'T') + 'Z').getTime() : 0;
     function tickInviteCountdown() {
       const countdownEl = document.getElementById('invite-generate-countdown');
       const nextEl = document.getElementById('invite-next-generate');
       const btn = document.getElementById('btn-generate-invite');
-      const canUseInviteFeature = <%- JSON.stringify(!!canUseInviteFeature) %>;
-      if (!canUseInviteFeature) {
-        if (btn) btn.disabled = true;
+      if (inviteIsAdmin) {
+        if (btn) btn.disabled = false;
         return;
       }
       if (!window._nextInviteGenerateAt) {
-        if (nextEl) nextEl.textContent = '现在可以生成新的邀请码';
-        if (btn) btn.disabled = false;
+        if (btn) btn.disabled = !!inviteBlockReason;
         return;
       }
       if (!countdownEl) return;
       const diff = window._nextInviteGenerateAt - Date.now();
       if (diff <= 0) {
-        if (nextEl) nextEl.textContent = '现在可以生成新的邀请码';
+        inviteBlockReason = '';
+        if (nextEl) nextEl.textContent = `今日可消耗 ${invitePriceGb} GB 流量兑换 1 个邀请码`;
         if (btn) btn.disabled = false;
         window._nextInviteGenerateAt = 0;
         return;
@@ -590,8 +647,6 @@
     }
     const btnGenerateInvite = document.getElementById('btn-generate-invite');
     if (btnGenerateInvite) btnGenerateInvite.addEventListener('click', generateInviteCode);
-    const btnCopyInvite = document.getElementById('btn-copy-invite');
-    if (btnCopyInvite) btnCopyInvite.addEventListener('click', copyInviteCode);
     const btnTgBind = document.getElementById('btn-tg-bind');
     if (btnTgBind) btnTgBind.addEventListener('click', bindTelegram);
     const btnTgBindBanner = document.getElementById('btn-tg-bind-banner');

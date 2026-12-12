@@ -134,37 +134,12 @@ test('POST /auth/generate-invite-code returns current invite when daily limit is
   }));
   t.mock.method(db, 'generateInviteCodeForUser', () => ({
     ok: false,
+    reason: 'daily_limit',
     invite: { code: 'ABC123XYZ', expires_at: '2026-03-17 12:00:00' },
-    nextGenerateAt: '2026-03-17 12:00:00',
+    activeCodes: [{ code: 'ABC123XYZ', expires_at: '2026-03-17 12:00:00' }],
+    nextGenerateAt: '2026-03-17 16:00:00',
   }));
 
-  const app = express();
-  app.use(express.json());
-  app.use((req, _res, next) => {
-    req.user = { id: 1, is_blocked: 0, trust_level: 1 };
-    req.isAuthenticated = () => true;
-    req.session = { csrfToken: 'test-csrf-token' };
-    next();
-  });
-  app.use('/auth', loadFreshAuthRoutes());
-
-  const { server, baseUrl } = await startServer(app);
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-
-  const resp = await fetch(`${baseUrl}/auth/generate-invite-code`, {
-    method: 'POST',
-    headers: { 'X-CSRF-Token': 'test-csrf-token' },
-  });
-  assert.equal(resp.status, 200);
-  assert.deepEqual(await resp.json(), {
-    ok: false,
-    error: '每周只能生成一个邀请码',
-    invite: { code: 'ABC123XYZ', expires_at: '2026-03-17 12:00:00' },
-    nextGenerateAt: '2026-03-17 12:00:00',
-  });
-});
-
-test('POST /auth/generate-invite-code rejects non-vip user', async (t) => {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -182,11 +157,47 @@ test('POST /auth/generate-invite-code rejects non-vip user', async (t) => {
     method: 'POST',
     headers: { 'X-CSRF-Token': 'test-csrf-token' },
   });
-  assert.equal(resp.status, 403);
+  assert.equal(resp.status, 200);
   assert.deepEqual(await resp.json(), {
     ok: false,
-    error: '仅 VIP 及以上等级可生成邀请码',
+    reason: 'daily_limit',
+    error: '每天每用户只允许兑换 1 个邀请码，请明日 00:00 后再试',
+    invite: { code: 'ABC123XYZ', expires_at: '2026-03-17 12:00:00' },
+    activeCodes: [{ code: 'ABC123XYZ', expires_at: '2026-03-17 12:00:00' }],
+    nextGenerateAt: '2026-03-17 16:00:00',
   });
+});
+
+test('POST /auth/generate-invite-code rejects insufficient traffic or restricted user', async (t) => {
+  t.mock.method(db, 'generateInviteCodeForUser', () => ({
+    ok: false,
+    reason: 'insufficient_traffic',
+    priceGb: 100,
+    remainingBytes: 20 * 1024 * 1024 * 1024,
+  }));
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.user = { id: 1, is_blocked: 0, trust_level: 0 };
+    req.isAuthenticated = () => true;
+    req.session = { csrfToken: 'test-csrf-token' };
+    next();
+  });
+  app.use('/auth', loadFreshAuthRoutes());
+
+  const { server, baseUrl } = await startServer(app);
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const resp = await fetch(`${baseUrl}/auth/generate-invite-code`, {
+    method: 'POST',
+    headers: { 'X-CSRF-Token': 'test-csrf-token' },
+  });
+  assert.equal(resp.status, 400);
+  const data = await resp.json();
+  assert.equal(data.ok, false);
+  assert.equal(data.reason, 'insufficient_traffic');
+  assert.match(data.error, /100 GB/);
 });
 
 test('POST /auth/send-email-code rejects when invite registration is closed', async (t) => {

@@ -673,6 +673,17 @@
     </label>
     <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 cursor-pointer hover:bg-white/5 transition mt-2">
       <div>
+        <span class="text-white text-sm">邀请码注册</span>
+        <p class="text-gray-600 text-[11px] mt-0.5">打开后邮箱注册需要填写邀请码（NodeLoc 注册无需邀请码）；关闭后邮箱注册无需邀请码</p>
+      </div>
+      <div class="relative">
+        <input type="checkbox" id="invite-registration-open-toggle" class="sr-only peer" <%= inviteRegistrationOpen ? 'checked' : '' %>>
+        <div class="w-9 h-5 bg-gray-600 rounded-full peer-checked:bg-rose-500 transition-colors"></div>
+        <div class="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full transition-transform peer-checked:translate-x-4"></div>
+      </div>
+    </label>
+    <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 cursor-pointer hover:bg-white/5 transition mt-2">
+      <div>
         <span class="text-white text-sm">NodeLoc 注册</span>
         <p class="text-gray-600 text-[11px] mt-0.5">关闭后 NodeLoc 新用户无法注册（老用户登录不受影响）</p>
       </div>
@@ -711,6 +722,19 @@
         <button id="btn-save-email-domains" class="bg-rose-600 hover:bg-rose-500 text-white px-3 py-2 rounded-xl text-sm transition">保存</button>
       </div>
       <p class="text-gray-600 text-[11px] mt-1">多个后缀用逗号分隔，留空表示不限制</p>
+    </div>
+  </div>
+
+  <div class="glass rounded-2xl p-5">
+    <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
+      <h3 class="text-white text-sm font-medium">🎟️ 邀请码兑换设置</h3>
+      <span class="text-[11px] text-gray-500">今日兑换 <span class="text-emerald-400"><%= inviteAdminSummary?.todayCount || 0 %></span> 个 · 当前有效 <span class="text-cyan-400"><%= inviteAdminSummary?.activeCount || 0 %></span> 个 · 已注册 <span class="text-rose-400"><%= inviteAdminSummary?.usedCount || 0 %></span> 人</span>
+    </div>
+    <p class="text-gray-600 text-xs mb-3">设置用户消耗多少 GB 可用流量兑换 1 个邀请码；每人每天限兑换 1 个（7 天有效），邀请人无奖励，被邀请人邮箱注册赠 30 GB 流量（仍需遵循绑定 TG 规则）</p>
+    <div class="flex flex-wrap items-center gap-2">
+      <input type="number" id="invite-code-price-gb" value="<%= inviteCodePriceGb %>" min="0.1" max="100000" step="any" class="flex-1 min-w-[140px] bg-black/30 text-white px-4 py-2 rounded-xl border border-white/10 text-sm [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none">
+      <span class="text-gray-500 text-sm">GB / 个</span>
+      <button id="btn-save-invite-price" class="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-sm transition">保存价格</button>
     </div>
   </div>
 
@@ -1344,6 +1368,28 @@
     const res = await fetch('/admin/api/registration-open', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' }, body: JSON.stringify({ open }) });
     if (res.ok) showToast(open ? '✅ 已开放注册' : '✅ 已关闭注册');
     else { e.target.checked = !open; showToast('❌ 操作失败'); }
+  });
+  document.getElementById('invite-registration-open-toggle')?.addEventListener('change', async (e) => {
+    const open = e.target.checked;
+    const res = await fetch('/admin/api/invite-registration-open', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' }, body: JSON.stringify({ open }) });
+    if (res.ok) showToast(open ? '✅ 已开启邀请码注册（仅邮箱注册）' : '✅ 已关闭邀请码注册');
+    else { e.target.checked = !open; showToast('❌ 操作失败'); }
+  });
+  document.getElementById('btn-save-invite-price')?.addEventListener('click', async () => {
+    const raw = document.getElementById('invite-code-price-gb')?.value?.trim() || '';
+    const num = Number(raw);
+    if (!raw || !Number.isFinite(num) || num <= 0 || num > 100000) {
+      showToast('❌ 请输入 0 ~ 100000 之间的有效 GB 数值');
+      return;
+    }
+    const res = await fetch('/admin/api/invite-price', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window._csrf || '' },
+      body: JSON.stringify({ priceGb: num }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok && d.ok) showToast(`✅ 邀请码兑换价格已保存为 ${d.priceGb} GB`);
+    else showToast('❌ ' + (d.error || '保存失败'));
   });
   document.getElementById('auto-delete-unbound-toggle')?.addEventListener('change', async (e) => {
     const open = e.target.checked;

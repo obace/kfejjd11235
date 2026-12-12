@@ -74,6 +74,7 @@ function resolveAvailableUsername(seed) {
 }
 
 const TRIAL_TRAFFIC_BYTES = 1073741824; // 1GB 体验流量
+const INVITE_SIGNUP_GIFT_BYTES = 30 * 1024 * 1024 * 1024; // 邀请注册赠送 30GB 流量
 
 function isEligibleForTrial({ oauthProvider, oauthSubject, email } = {}) {
   const d = _getDb();
@@ -132,14 +133,17 @@ function getDefaultSignupSettings({ oauthProvider, oauthSubject, email } = {}) {
   };
 }
 
-function insertEmailUser({ username, email, passwordHash, displayName }) {
+function insertEmailUser({ username, email, passwordHash, displayName, overrideTrafficLimit = null }) {
   const cleanUsername = String(username || '').trim();
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!cleanUsername || !cleanEmail || !passwordHash) {
     throw new Error('invalid input');
   }
   const subToken = genSubToken();
-  const { isAdmin, trafficLimit, trustLevel } = getDefaultSignupSettings({ email: cleanEmail });
+  const { isAdmin, trafficLimit: defaultTrafficLimit, trustLevel } = getDefaultSignupSettings({ email: cleanEmail });
+  const trafficLimit = (!isAdmin && overrideTrafficLimit !== null && overrideTrafficLimit !== undefined)
+    ? overrideTrafficLimit
+    : defaultTrafficLimit;
   const name = String(displayName || cleanUsername).trim();
 
   const initialFrozen = (!isAdmin && trafficLimit === 0) ? 1 : 0;
@@ -241,7 +245,14 @@ function createInvitedEmailUser({ username, email, passwordHash, displayName, in
       throw new Error('invalid invite');
     }
 
-    const { newUser, isAdmin, cleanUsername, cleanEmail } = insertEmailUser({ username, email, passwordHash, displayName });
+    // 被邀请注册默认赠送 30GB 初始流量（邀请人无奖励），仍需后续绑定 TG
+    const { newUser, isAdmin, cleanUsername, cleanEmail } = insertEmailUser({
+      username,
+      email,
+      passwordHash,
+      displayName,
+      overrideTrafficLimit: INVITE_SIGNUP_GIFT_BYTES,
+    });
     const mark = _getDb().prepare(`
       UPDATE invite_codes
       SET used_at = datetime('now'), used_by_user_id = ?
@@ -258,7 +269,7 @@ function createInvitedEmailUser({ username, email, passwordHash, displayName, in
   const { newUser, isAdmin, cleanUsername, cleanEmail, inviterUserId } = tx();
   if (isAdmin) logger.info({ username: cleanUsername }, '首位用户已自动设为管理员');
 
-  _addAuditLog(null, 'user_register_email', `邮箱注册: ${cleanUsername}${isAdmin ? ' (管理员)' : ''} 邀请人:${inviterUserId}`, ip);
+  _addAuditLog(null, 'user_register_email', `邮箱注册: ${cleanUsername}${isAdmin ? ' (管理员)' : ''} 邀请人:${inviterUserId} (赠30GB)`, ip);
 
   try {
     const n = _notify || require('../notify').notify;
